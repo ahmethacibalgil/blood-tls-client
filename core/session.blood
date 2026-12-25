@@ -7,7 +7,10 @@ namespace tls_client
 /// `session_id`; on subsequent requests, upstream only updates `proxy_url` and `follow_redirects`
 /// (`handleModification`). Client-level settings (`profile`, `custom_tls`, `timeout_ms`,
 /// `force_http1`, `disable_http3`, `insecure_skip_verify`, `without_cookie_jar`,
-/// `transport_options`) should be configured here before the first request.
+/// `transport_options`) should be configured here before the first request. In `v0.2.0`,
+/// `Request` overrides use `Option<T>` so per-request values override `SessionConfig` defaults
+/// cleanly on standalone requests, first session requests, and `proxy_url`/`follow_redirects`
+/// updates.
 pub struct SessionConfig {
     pub profile: Profile = .Chrome133
     pub default_headers: Map<str, str> = Map.new()
@@ -147,15 +150,13 @@ priv fn merge_session_request(s: Session, move req: Request) -> Request {
         .Some(p) => .Some(p)
         .None => s.config.proxy_url.clone()
     }
-    let timeout_ms: u64 = if req.timeout_ms == DEFAULT_TIMEOUT_MS {
-        s.config.timeout_ms
-    } else {
-        req.timeout_ms
+    let timeout_ms: Option<u64> = match req.timeout_ms {
+        .Some(t) => .Some(t)
+        .None => .Some(s.config.timeout_ms)
     }
-    let profile: Profile = if req.profile == Profile.default() {
-        s.config.profile.clone()
-    } else {
-        req.profile
+    let profile: Option<Profile> = match req.profile {
+        .Some(p) => .Some(p)
+        .None => .Some(s.config.profile.clone())
     }
     let custom_tls: Option<CustomTls> = match req.custom_tls {
         .Some(c) => .Some(move c)
@@ -176,14 +177,14 @@ priv fn merge_session_request(s: Session, move req: Request) -> Request {
         proxy_url,
         session_id: .Some(s.id.clone()),
         timeout_ms,
-        follow_redirects: req.follow_redirects && s.config.follow_redirects,
-        force_http1: req.force_http1 || s.config.force_http1,
-        disable_http3: req.disable_http3 || s.config.disable_http3,
-        insecure_skip_verify: req.insecure_skip_verify || s.config.insecure_skip_verify,
-        random_tls_extension_order: req.random_tls_extension_order && s.config.random_tls_extension_order,
-        response_as_bytes: req.response_as_bytes || s.config.response_as_bytes,
-        without_cookie_jar: req.without_cookie_jar || s.config.without_cookie_jar,
-        catch_panics: req.catch_panics && s.config.catch_panics,
+        follow_redirects: .Some(req.follow_redirects ?? s.config.follow_redirects),
+        force_http1: .Some(req.force_http1 ?? s.config.force_http1),
+        disable_http3: .Some(req.disable_http3 ?? s.config.disable_http3),
+        insecure_skip_verify: .Some(req.insecure_skip_verify ?? s.config.insecure_skip_verify),
+        random_tls_extension_order: .Some(req.random_tls_extension_order ?? s.config.random_tls_extension_order),
+        response_as_bytes: .Some(req.response_as_bytes ?? s.config.response_as_bytes),
+        without_cookie_jar: .Some(req.without_cookie_jar ?? s.config.without_cookie_jar),
+        catch_panics: .Some(req.catch_panics ?? s.config.catch_panics),
         server_name_overwrite: req.server_name_overwrite,
         host_override: req.host_override,
         local_address: req.local_address,

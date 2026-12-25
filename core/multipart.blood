@@ -1,0 +1,169 @@
+/// RFC 7578 `multipart/form-data` encoder producing `Body.Bytes` without breaking `Body`.
+namespace tls_client
+
+/// Single field or file part for `Request.with_multipart_body`.
+@derive(std.Eq, std.Show)
+pub struct MultipartPart {
+    pub name: str
+    pub filename: Option<str> = .None
+    pub content_type: Option<str> = .None
+    pub data: Vec<u8>
+}
+
+pub fn MultipartPart.text(name: str, value: str) -> MultipartPart {
+    MultipartPart {
+        name: name.clone(),
+        data: std.bytes.of_str(value),
+    }
+}
+
+pub fn MultipartPart.bytes(name: str, move data: Vec<u8>) -> MultipartPart {
+    MultipartPart {
+        name: name.clone(),
+        data,
+    }
+}
+
+pub fn MultipartPart.file(name: str, filename: str, content_type: str, move data: Vec<u8>) -> MultipartPart {
+    MultipartPart {
+        name: name.clone(),
+        filename: .Some(filename.clone()),
+        content_type: .Some(content_type.clone()),
+        data,
+    }
+}
+
+priv fn has_crlf(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 13u8 || b == 10u8 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn validate_boundary(boundary: str) fails { Error } {
+    if boundary.is_empty() {
+        fail Error.invalid_config("multipart boundary must not be empty")
+    }
+    if boundary.len() > 70u64 {
+        fail Error.invalid_config("multipart boundary exceeds RFC 2046 limit of 70 bytes")
+    }
+    for i in 0..boundary.len() {
+        let b = boundary.byte(i)
+        if b == 13u8 || b == 10u8 || b == 34u8 || b == 32u8 || b == 9u8 {
+            fail Error.invalid_config("multipart boundary must not contain whitespace, quotes, or CRLF")
+        }
+    }
+}
+
+priv fn escape_disposition_param(s: str) -> str {
+    let out: str = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 34u8 || b == 92u8 {
+            out.push("\\")
+        }
+        out.push(s[i..i + 1])
+    }
+    out
+}
+
+priv fn validate_part_header_value(label: str, value: str) fails { Error } {
+    if has_crlf(value) {
+        fail Error.invalid_config("multipart $label must not contain CR or LF characters")
+    }
+}
+
+priv fn push_str_bytes(mut out: Vec<u8>, s: str) {
+    for i in 0..s.len() {
+        out.push(s.byte(i))
+    }
+}
+
+priv fn push_raw_bytes(mut out: Vec<u8>, src: Vec<u8>) {
+    for i in 0..src.len() {
+        out.push(src[i])
+    }
+}
+
+priv fn contains_byte_seq(haystack: Vec<u8>, needle: Vec<u8>) -> bool {
+    let n = haystack.len()
+    let m = needle.len()
+    if m == 0u64 || m > n {
+        return false
+    }
+    let last = n - m
+    for i in 0u64..=last {
+        let matched = for j in 0u64..m {
+            if haystack[i + j] != needle[j] {
+                break false
+            }
+        } else {
+            true
+        }
+        if matched {
+            return true
+        }
+    }
+    false
+}
+
+/// Encodes `parts` into a `multipart/form-data` payload with a caller-supplied `boundary`.
+/// Pure (zero `Random` effect) for deterministic tests and effect-free callers.
+pub fn encode_multipart_body(parts: Vec<MultipartPart>, boundary: str) -> Vec<u8> fails { Error } {
+    validate_boundary(boundary)?
+    let marker: Vec<u8> = []
+    push_str_bytes(mut marker, "--$boundary")
+    let out: Vec<u8> = []
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if part.name.is_empty() {
+            fail Error.invalid_config("multipart part name must not be empty")
+        }
+        validate_part_header_value("name", part.name)?
+        if contains_byte_seq(part.data, marker) {
+            fail Error.invalid_config("multipart part '${part.name}' payload contains boundary marker")
+        }
+        push_str_bytes(mut out, "--$boundary\r\n")
+        let escaped_name = escape_disposition_param(part.name)
+        match part.filename {
+            .Some(fname) => {
+                validate_part_header_value("filename", fname)?
+                let escaped_fname = escape_disposition_param(fname)
+                push_str_bytes(mut out, "Content-Disposition: form-data; name=\"$escaped_name\"; filename=\"$escaped_fname\"\r\n")
+            }
+            .None => {
+                push_str_bytes(mut out, "Content-Disposition: form-data; name=\"$escaped_name\"\r\n")
+            }
+        }
+        if part.content_type is .Some(ct) {
+            validate_part_header_value("content_type", ct)?
+            push_str_bytes(mut out, "Content-Type: $ct\r\n")
+        }
+        push_str_bytes(mut out, "\r\n")
+        push_raw_bytes(mut out, part.data)
+        push_str_bytes(mut out, "\r\n")
+    }
+    push_str_bytes(mut out, "--$boundary--\r\n")
+    out
+}
+
+/// Pure builder attaching a `multipart/form-data` payload encoded as `Body.Bytes` with `boundary`.
+/// Sets `content-type: multipart/form-data; boundary=<boundary>` so the header always matches the body.
+pub fn Request.with_multipart_body_with_boundary(move r: Request, move parts: Vec<MultipartPart>, boundary: str) -> Request fails { Error } {
+    let encoded = encode_multipart_body(parts, boundary)?
+    let h = r.headers
+    insert_header_ci_owned(mut h, "content-type", "multipart/form-data; boundary=$boundary")
+    Request { headers: h, body: .Some(.Bytes(move encoded)), ..r }
+}
+
+/// Attaches a `multipart/form-data` payload encoded as `Body.Bytes` with a random UUIDv4 boundary.
+pub fn Request.with_multipart_body(move r: Request, move parts: Vec<MultipartPart>) -> Request needs { std.sys.Random } fails { Error } {
+    let uuid = try { std.Uuid.v4()? } catch {
+        std.os.Errno { code } => fail Error.ffi("failed to generate multipart boundary UUID (errno $code)")
+    }
+    let boundary = "----blood-tls-${uuid.text()}"
+    r.with_multipart_body_with_boundary(move parts, boundary)?
+}

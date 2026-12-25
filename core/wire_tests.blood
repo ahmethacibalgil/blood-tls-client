@@ -164,9 +164,9 @@ test "Transport.Fixed mocks requests and Session merges defaults cleanly" {
 
         let merged = merge_session_request(s, Request.new(.Get, "https://example.com").with_header("x-override", "new"))
         assert merged.session_id == .Some("fixed-session")
-        assert merged.profile == .Safari27_2
+        assert merged.profile == .Some(.Safari27_2)
         assert merged.proxy_url == .Some("http://127.0.0.1:9000")
-        assert merged.timeout_ms == 1234u64
+        assert merged.timeout_ms == .Some(1234u64)
         assert merged.headers.get_view("x-default") == .Some("yes")
         assert merged.headers.get_view("x-override") == .Some("new")
 
@@ -361,8 +361,8 @@ test "v0.1.1 regressions: CustomTls auto-profile, cookie round-trip, timeout cap
     assert merged.headers.get_view("authorization") == .Some("Bearer ReqTok")
     assert merged.custom_tls is .Some(_)
     assert merged.transport_options is .Some(_)
-    assert !merged.random_tls_extension_order
-    assert !merged.catch_panics
+    assert merged.random_tls_extension_order == .Some(false)
+    assert merged.catch_panics == .Some(false)
     let stub = Response { status: 200u16, protocol: "h2", body: .Text("ok") }
     provide { Transport.Fixed(move stub) } {
         assert Session.close(move s)?
@@ -387,4 +387,220 @@ test "v0.1.1 regressions: CustomTls auto-profile, cookie round-trip, timeout cap
     assert missing_marker
     assert Error.timeout("t").is_timeout()
     assert !Error.transport("t").is_timeout()
+}
+
+test "v0.2 Option<T> overrides SessionConfig including default sentinels" {
+    let cfg = SessionConfig.default()
+        .with_profile(.Firefox135)
+        .with_timeout_ms(5000u64)
+        .with_follow_redirects(false)
+        .with_force_http1(true)
+        .with_disable_http3(true)
+        .with_insecure_skip_verify(true)
+        .with_random_tls_extension_order(false)
+        .with_response_as_bytes(true)
+        .with_without_cookie_jar(true)
+        .with_catch_panics(false)
+    let s = Session.with_id("opt-session", move cfg)?
+    let override_req = Request.new(.Get, "https://example.com")
+        .with_profile(.Chrome133)
+        .with_timeout_ms(DEFAULT_TIMEOUT_MS)
+        .with_follow_redirects(true)
+        .with_force_http1(false)
+        .with_disable_http3(false)
+        .with_insecure_skip_verify(false)
+        .with_random_tls_extension_order(true)
+        .with_response_as_bytes(false)
+        .with_without_cookie_jar(false)
+        .with_catch_panics(true)
+    let merged = merge_session_request(s, move override_req)
+    assert merged.profile == .Some(.Chrome133)
+    assert merged.timeout_ms == .Some(DEFAULT_TIMEOUT_MS)
+    assert merged.follow_redirects == .Some(true)
+    assert merged.force_http1 == .Some(false)
+    assert merged.disable_http3 == .Some(false)
+    assert merged.insecure_skip_verify == .Some(false)
+    assert merged.random_tls_extension_order == .Some(true)
+    assert merged.response_as_bytes == .Some(false)
+    assert merged.without_cookie_jar == .Some(false)
+    assert merged.catch_panics == .Some(true)
+    let stub = Response { status: 200u16, protocol: "h2", body: .Text("ok") }
+    provide { Transport.Fixed(move stub) } {
+        assert Session.close(move s)?
+    }
+}
+
+test "v0.2 multipart encodes deterministically, escapes quotes, and rejects CRLF/boundary collision" {
+    let parts: Vec<MultipartPart> = [
+        MultipartPart.text("field\"1", "hello"),
+        MultipartPart.file("upload", "a\"b\\c.bin", "application/octet-stream", [0u8, 255u8, 65u8]),
+    ]
+    let req = Request.new(.Post, "https://example.com/upload")
+        .with_multipart_body_with_boundary(move parts, "bound123")?
+    assert req.headers.get_view("content-type") == .Some("multipart/form-data; boundary=bound123")
+    assert req.body is .Some(.Bytes(_))
+    let wire = encode_request_json(req)?
+    assert wire.contains("\"isByteRequest\":true")
+
+    let decoded_body = match req.body {
+        .Some(.Bytes(bs)) => std.text.from_utf8_lossy(bs.view_of())
+        _ => ""
+    }
+    assert decoded_body.contains("name=\"field\\\"1\"")
+    assert decoded_body.contains("filename=\"a\\\"b\\\\c.bin\"")
+    assert decoded_body.contains("Content-Type: application/octet-stream\r\n")
+    assert decoded_body.contains("--bound123--\r\n")
+
+    // Random boundary overload (uses std.sys.Random).
+    provide { std.sys.Random.Live } {
+        let rand_req = Request.new(.Post, "https://example.com/upload")
+            .with_multipart_body([MultipartPart.text("k", "v")])?
+        let ct = rand_req.headers.get_view("content-type") ?? ""
+        assert ct.starts_with("multipart/form-data; boundary=----blood-tls-")
+    }
+
+    // CRLF injection rejected.
+    let crlf_name = try {
+        let _ = Request.new(.Post, "https://example.com")
+            .with_multipart_body_with_boundary([MultipartPart.text("bad\r\nname", "v")], "b1")?
+        false
+    } catch {
+        Error { kind, .. } => kind == .InvalidConfig
+    }
+    assert crlf_name
+
+    let crlf_file = try {
+        let _ = Request.new(.Post, "https://example.com")
+            .with_multipart_body_with_boundary([MultipartPart.file("f", "x\ny.txt", "text/plain", [65u8])], "b1")?
+        false
+    } catch {
+        Error { kind, .. } => kind == .InvalidConfig
+    }
+    assert crlf_file
+
+    let crlf_ct = try {
+        let _ = Request.new(.Post, "https://example.com")
+            .with_multipart_body_with_boundary([MultipartPart.file("f", "ok.txt", "text/plain\r\nX-Evil: 1", [65u8])], "b1")?
+        false
+    } catch {
+        Error { kind, .. } => kind == .InvalidConfig
+    }
+    assert crlf_ct
+
+    // Boundary collision rejected.
+    let collision = try {
+        let _ = Request.new(.Post, "https://example.com")
+            .with_multipart_body_with_boundary([MultipartPart.text("f", "oops --b1 inside")], "b1")?
+        false
+    } catch {
+        Error { kind, .. } => kind == .InvalidConfig
+    }
+    assert collision
+}
+
+layer RedirectMock: Transport {
+    fn send(req: Request) -> Response fails { Error } {
+        assert req.follow_redirects == .Some(false)
+        if req.url == "https://a.example/start" {
+            let h: Map<str, Vec<str>> = Map.new()
+            h.insert("location", ["/step2"])
+            return Response { status: 302u16, headers: h, body: .Text("") }
+        }
+        if req.url == "https://a.example/step2" {
+            assert req.method == .Get
+            assert req.body is .None
+            assert req.headers.get_view("content-type") is .None
+            assert req.headers.get_view("content-length") is .None
+            assert req.headers.get_view("authorization") == .Some("Bearer secret")
+            let h: Map<str, Vec<str>> = Map.new()
+            h.insert("location", ["http://user:pw@a.example/downgraded"])
+            return Response { status: 307u16, headers: h, body: .Text("") }
+        }
+        if req.url == "http://user:pw@a.example/downgraded" {
+            assert req.headers.get_view("authorization") is .None
+            assert req.headers.get_view("proxy-authorization") is .None
+            assert req.headers.get_view("cookie") is .None
+            return Response { status: 200u16, protocol: "http/1.1", body: .Text("done") }
+        }
+        if req.url == "https://a.example/post307" {
+            let h: Map<str, Vec<str>> = Map.new()
+            h.insert("location", ["https://b.example/final"])
+            return Response { status: 307u16, headers: h, body: .Text("") }
+        }
+        if req.url == "https://b.example/final" {
+            assert req.method == .Post
+            assert req.body is .Some(.Text("payload"))
+            assert req.headers.get_view("authorization") is .None
+            assert req.headers.get_view("cookie") is .None
+            return Response { status: 200u16, protocol: "h2", body: .Text("preserved") }
+        }
+        if req.url == "https://a.example/evil" {
+            let h: Map<str, Vec<str>> = Map.new()
+            h.insert("location", ["javascript:alert(1)"])
+            return Response { status: 302u16, headers: h, body: .Text("") }
+        }
+        if req.url == "https://a.example/loop" {
+            let h: Map<str, Vec<str>> = Map.new()
+            h.insert("location", ["/loop"])
+            return Response { status: 302u16, headers: h, body: .Text("") }
+        }
+        Response { status: 404u16, body: .Text("miss") }
+    }
+
+    fn destroy_session(_session_id: str) -> bool fails { Error } { true }
+    fn destroy_all() -> bool fails { Error } { true }
+    fn get_cookies(_session_id: str, _url: str) -> Vec<Cookie> fails { Error } { [] }
+    fn add_cookies(_session_id: str, _url: str, cookies: Vec<Cookie>) -> Vec<Cookie> fails { Error } { cookies.clone() }
+}
+
+test "v0.2 send_with_redirects tracks hops, strips secrets on downgrade/cross-origin, and blocks bad schemes" {
+    provide { RedirectMock } {
+        // 302 POST->GET + relative path + same-origin keeps auth + https->http downgrade strips auth/cookie + redacts location.
+        let req = Request.new(.Post, "https://a.example/start")
+            .with_text_body("secret-body")
+            .with_header("content-type", "text/plain")
+            .with_header("content-length", "11")
+            .with_bearer_auth("secret")
+            .with_header("proxy-authorization", "Basic x")
+            .with_header("cookie", "sid=1")
+        let res = send_with_redirects(move req, 5u32)?
+        assert res.response.status == 200u16
+        assert res.response.text()? == "done"
+        assert res.hops.len() == 2u64
+        assert res.hops[0].status == 302u16
+        assert res.hops[0].location == "https://a.example/step2"
+        assert res.hops[1].status == 307u16
+        assert res.hops[1].location == "http://***@a.example/downgraded"
+
+        // 307 preserves POST + body across origin while stripping auth/cookie.
+        let s = Session.with_id("redir-s", SessionConfig.default())?
+        defer Session.close_quiet(move s)
+        let r307 = s.send_with_redirects(
+            Request.new(.Post, "https://a.example/post307")
+                .with_text_body("payload")
+                .with_bearer_auth("tok")
+                .with_header("cookie", "c=1"),
+            5u32,
+        )?
+        assert r307.response.text()? == "preserved"
+        assert r307.hops.len() == 1u64
+
+        // Non-http(s) redirect rejected.
+        let bad_scheme = try {
+            let _ = send_with_redirects(Request.new(.Get, "https://a.example/evil"), 5u32)?
+            false
+        } catch {
+            Error { kind, .. } => kind == .InvalidConfig
+        }
+        assert bad_scheme
+
+        // Loop capped by max_redirects.
+        let capped = try {
+            let _ = send_with_redirects(Request.new(.Get, "https://a.example/loop"), 2u32)?
+            false
+        } catch {
+            Error { kind, .. } => kind == .Transport
+        }
+        assert capped
+    }
 }

@@ -76,7 +76,7 @@ priv fn native_add_cookies(payload: str) -> str needs { Sys } fails { tls_client
 /// Live `tls_client.Transport` backed by `libtls-client` via `Sys`.
 pub layer Live: tls_client.Transport needs { Sys } {
     fn send(req: tls_client.Request) -> tls_client.Response fails { tls_client.Error } {
-        let expect_bytes = req.response_as_bytes
+        let expect_bytes = req.response_as_bytes ?? false
         let proxy_url = req.proxy_url.clone()
         let payload = tls_client.encode_request_json(req)?
         let raw = native_request(payload)?

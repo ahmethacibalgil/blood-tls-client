@@ -18,6 +18,8 @@ jobs:
             blood_host: macos-arm64
           - os: ubuntu-24.04
             blood_host: linux-x86_64
+          - os: ubuntu-24.04-arm
+            blood_host: linux-arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

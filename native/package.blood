@@ -6,7 +6,7 @@
 /// `provide { tls_client.native.Sys, tls_client.native.Live }` at a root.
 Package {
     name: "tls_client.native"
-    version: "0.1.1"
+    version: "0.2.0"
     src: "."
     caps: [.Random]
     test_caps: [.Random, .Env, .Stdio]

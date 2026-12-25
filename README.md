@@ -306,9 +306,9 @@ This is a practical v0.1 wrapper, not a drop-in replacement for `curl_cffi`'s as
 - **Signal handlers:** Go's cgo runtime and Blood's crash-trace handler both install POSIX `sigaction` handlers. If you hit signal conflicts under heavy Go runtime load, run with `BLOOD_BACKTRACE=0`.
 - **Memory freeing:** Every normal and error JSON `*char` returned by `libtls-client` is tracked in Go by its JSON `"id"` field. `native/ffi.blood` calls `tls_client.extract_json_id(raw)` and invokes `freeMemory(id)` before full JSON decoding so decode failures never leak Go heap entries. (Upstream's rare `json.Marshal` fallback returns an untracked raw error string with no `"id"`.)
 - **Session cookies:** `Cookie.expires` is `Option<i64>` and omitted when `.None`. Passing `expires: .Some(0)` is rejected with `Error.Kind.InvalidConfig` (Go's `Timestamp.UnmarshalJSON` would treat `0` as `1970-01-01` and immediately evict the cookie). Go's zero-time sentinel (`-62135596800`) on decoded session cookies is normalized back to `.None` so `s.cookies(url)` -> `s.add_cookies(url, ...)` round-trips cleanly. Note also that per-request `Request.cookies` are persisted into the session cookie jar by `libtls-client` whenever `without_cookie_jar` is `false`.
-- **Session reuse limits:** Once a `Session`'s first request creates the Go client, upstream `handleModification` only updates `proxy_url` and `follow_redirects` on subsequent requests. Configure client-level settings (`profile`, `custom_tls`, `timeout_ms`, `force_http1`, `disable_http3`, `insecure_skip_verify`, `without_cookie_jar`, `transport_options`) on `SessionConfig` up front. (In `v0.1.x`, boolean flags on `SessionConfig` cannot be flipped back per request; full `Option<T>` session/request separation is planned for `v0.2`.)
-- **No WebSockets in v0.1:** `wsConnect`/`wsRead`/`wsWrite`/`wsClose`/`wsStats` are intentionally omitted from the v0.1 binding surface.
-- **Platform verification:** Developed and live-tested on macOS `arm64`. Linux (`x86_64`) is wired into GitHub Actions; Windows `.dll` support is not yet tested.
+- **Session reuse limits:** Once a `Session`'s first request creates the Go client, upstream `handleModification` only updates `proxy_url` and `follow_redirects` on subsequent requests. Configure client-level settings (`profile`, `custom_tls`, `timeout_ms`, `force_http1`, `disable_http3`, `insecure_skip_verify`, `without_cookie_jar`, `transport_options`) on `SessionConfig` up front. (Since `v0.2.0`, `Request` override fields use `Option<T>`, so explicit per-request values—including default sentinel values like `30000` ms or `Profile.Chrome133`—override `SessionConfig` cleanly without `&&`/`||` traps.)
+- **No WebSockets in v0.1/v0.2:** `wsConnect`/`wsRead`/`wsWrite`/`wsClose`/`wsStats` are intentionally omitted from the binding surface.
+- **Platform verification:** Developed and live-tested on macOS `arm64`. Linux (`x86_64` and `arm64`) are wired into GitHub Actions; Windows `.dll` support is not yet tested.
 
 > [!NOTE]
 > A future v0.2 could explore a non-blocking Unix-socket sidecar with a binary frame protocol to isolate Go's GC, restore full `PoolTasks` concurrency, eliminate `allow_ffi`, and remove Base64 overhead.
@@ -327,7 +327,7 @@ BLOOD_TLS_LIVE_TESTS=1 blood test --show-output
 
 Default `blood test` runs all offline codec, scanner, redaction, mock-layer, and local FFI (`destroyAll`, `destroySession`, invalid-URL error loop) tests without public internet access. Setting `BLOOD_TLS_LIVE_TESTS=1` enables live fingerprint, binary PNG/POST round-trip, query/form/auth, `CustomTls`, and session cookie jar tests.
 
-GitHub Actions (`.github/workflows/ci.yml`) runs `blood check`, `blood lint`, `blood test core/wire_tests.blood`, `blood test`, and builds all 5 examples on `macos-15` (arm64) and `ubuntu-24.04` (x86_64).
+GitHub Actions (`.github/workflows/ci.yml`) runs `blood check`, `blood lint`, `blood test core/wire_tests.blood`, `blood test`, and builds all 5 examples on `macos-15` (arm64), `ubuntu-24.04` (x86_64), and `ubuntu-24.04-arm` (arm64).
 
 ## License
 

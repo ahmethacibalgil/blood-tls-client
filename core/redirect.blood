@@ -1,0 +1,257 @@
+/// Opt-in redirect hop tracking built on top of `Transport` with `follow_redirects: false`.
+namespace tls_client
+
+@derive(std.Eq, std.Show)
+pub struct RedirectHop {
+    pub status: u16
+    pub url: str
+    pub location: str
+}
+
+pub struct RedirectResult {
+    pub response: Response
+    pub hops: Vec<RedirectHop>
+}
+
+priv struct UrlParts {
+    scheme: str
+    authority: str
+    path_and_query: str
+}
+
+priv fn ascii_lower_owned(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    for i in 0..raw.len() {
+        let b = raw[i]
+        if b >= 65u8 && b <= 90u8 {
+            raw[i] = b + 32u8
+        }
+    }
+    std.text.from_utf8_lossy(raw.view_of())
+}
+
+priv fn has_crlf_redirect(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 13u8 || b == 10u8 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_http_scheme(scheme_lower: str) -> bool {
+    scheme_lower == "http" || scheme_lower == "https"
+}
+
+priv fn strip_fragment(url: str) -> str {
+    let pos = try { url.find("#")? } catch { NotFound { .. } => return url.clone() }
+    url[0..pos]
+}
+
+priv fn parse_url_parts(url: str) -> UrlParts fails { Error } {
+    let sep = try { url.find("://")? } catch {
+        NotFound { .. } => fail Error.invalid_config("redirect URL is missing scheme: '${redact_proxy_url(url)}'")
+    }
+    let scheme = ascii_lower_owned(url[0..sep])
+    if !is_http_scheme(scheme) {
+        fail Error.invalid_config("unsupported redirect scheme '$scheme' (only http and https are allowed)")
+    }
+    let auth_start = sep + 3u64
+    let rest: view str = url[auth_start..url.len()]
+    let auth_len = authority_end(rest)
+    let authority: str = rest[0..auth_len].clone()
+    if authority.is_empty() {
+        fail Error.invalid_config("redirect URL is missing host: '${redact_proxy_url(url)}'")
+    }
+    let path_and_query = strip_fragment(rest[auth_len..rest.len()]).clone()
+    UrlParts { scheme, authority, path_and_query }
+}
+
+priv fn strip_userinfo(authority: str) -> str {
+    match authority_last_at(authority) {
+        .Some(at_pos) => authority[at_pos + 1u64..authority.len()].clone()
+        .None => authority.clone()
+    }
+}
+
+priv fn normalized_host_port(scheme_lower: str, authority: str) -> str {
+    let host_port = ascii_lower_owned(strip_userinfo(authority))
+    if scheme_lower == "http" && host_port.ends_with(":80") {
+        host_port[0..host_port.len() - 3u64].clone()
+    } else if scheme_lower == "https" && host_port.ends_with(":443") {
+        host_port[0..host_port.len() - 4u64].clone()
+    } else {
+        host_port
+    }
+}
+
+priv fn is_https_downgrade(from_parts: UrlParts, to_parts: UrlParts) -> bool {
+    from_parts.scheme == "https" && to_parts.scheme == "http"
+}
+
+priv fn is_cross_origin(from_parts: UrlParts, to_parts: UrlParts) -> bool {
+    if from_parts.scheme != to_parts.scheme {
+        return true
+    }
+    let a = normalized_host_port(from_parts.scheme, from_parts.authority)
+    let b = normalized_host_port(to_parts.scheme, to_parts.authority)
+    a != b
+}
+
+priv fn has_other_scheme(location: str) -> Option<str> {
+    let n = location.len()
+    for i in 0..n {
+        let b = location.byte(i)
+        if b == 58u8 {
+            if i == 0u64 { return .None }
+            return .Some(ascii_lower_owned(location[0..i]))
+        }
+        if b == 47u8 || b == 63u8 || b == 35u8 {
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn base_dir_path(path_and_query: str) -> str {
+    let q_pos = try { path_and_query.find("?")? } catch { NotFound { .. } => path_and_query.len() }
+    let path = path_and_query[0..q_pos]
+    let last_slash = {
+        let found: Option<u64> = .None
+        for i in 0..path.len() {
+            if path.byte(i) == 47u8 {
+                found = .Some(i)
+            }
+        }
+        found
+    }
+    match last_slash {
+        .Some(idx) => path[0..idx + 1u64].clone()
+        .None => "/"
+    }
+}
+
+priv fn base_path_only(path_and_query: str) -> str {
+    let q_pos = try { path_and_query.find("?")? } catch { NotFound { .. } => path_and_query.len() }
+    let path = path_and_query[0..q_pos]
+    if path.is_empty() { "/" } else { path }
+}
+
+priv fn resolve_redirect_url(base_url: str, raw_location: str) -> str fails { Error } {
+    if raw_location.is_empty() {
+        fail Error.malformed("redirect response has empty Location header")
+    }
+    if has_crlf_redirect(raw_location) {
+        fail Error.malformed("redirect Location header contains CR or LF")
+    }
+    let clean_loc = strip_fragment(raw_location).clone()
+    let base = parse_url_parts(base_url)?
+    if clean_loc.contains("://") {
+        let _ = parse_url_parts(clean_loc)?
+        return clean_loc
+    }
+    if has_other_scheme(clean_loc) is .Some(other_scheme) {
+        fail Error.invalid_config("unsupported redirect scheme '$other_scheme' (only http and https are allowed)")
+    }
+    if clean_loc.starts_with("//") {
+        let candidate = "${base.scheme}:$clean_loc"
+        let _ = parse_url_parts(candidate)?
+        return candidate
+    }
+    if clean_loc.starts_with("/") {
+        return "${base.scheme}://${base.authority}$clean_loc"
+    }
+    if clean_loc.starts_with("?") {
+        let p = base_path_only(base.path_and_query)
+        return "${base.scheme}://${base.authority}$p$clean_loc"
+    }
+    let dir = base_dir_path(base.path_and_query)
+    "${base.scheme}://${base.authority}$dir$clean_loc"
+}
+
+priv fn is_redirect_status(status: u16) -> bool {
+    status == 301u16 || status == 302u16 || status == 303u16 || status == 307u16 || status == 308u16
+}
+
+priv fn remove_header_ci(mut headers: Map<str, str>, name: str) {
+    let keys = headers.keys_view()
+    let to_remove: Vec<str> = []
+    for i in 0..keys.len() {
+        if std.text.eq_ignore_ascii_case(keys[i], name) {
+            to_remove.push(keys[i].clone())
+        }
+    }
+    for i in 0..to_remove.len() {
+        let _ = headers.shift_remove(to_remove[i])
+    }
+}
+
+priv fn run_redirect_loop(move initial: Request, max_redirects: u32) -> RedirectResult needs { Transport } fails { Error } {
+    let hops: Vec<RedirectHop> = []
+    let current = initial.with_follow_redirects(false)
+    let _ = parse_url_parts(current.url)?
+    loop {
+        let current_url = current.url.clone()
+        let resp = Transport.send(current.duplicate())?
+        if !is_redirect_status(resp.status) {
+            return RedirectResult { response: resp, hops }
+        }
+        let .Some(loc_view) = resp.header("location") else {
+            return RedirectResult { response: resp, hops }
+        }
+        if hops.len() >= max_redirects.to_u64() {
+            fail Error.transport("exceeded maximum redirects ($max_redirects)")
+        }
+        let next_url = resolve_redirect_url(current_url, loc_view.to_owned())?
+        let from_parts = parse_url_parts(current_url)?
+        let to_parts = parse_url_parts(next_url)?
+        hops.push(RedirectHop {
+            status: resp.status,
+            url: redact_proxy_url(current_url),
+            location: redact_proxy_url(next_url),
+        })
+        let next_headers = clone_headers_map(current.headers)
+        if is_cross_origin(from_parts, to_parts) || is_https_downgrade(from_parts, to_parts) {
+            remove_header_ci(mut next_headers, "authorization")
+            remove_header_ci(mut next_headers, "proxy-authorization")
+            remove_header_ci(mut next_headers, "cookie")
+        }
+        let (next_method, next_body): (Method, Option<Body>) = if resp.status == 303u16 {
+            if current.method == .Get || current.method == .Head {
+                (current.method, .None)
+            } else {
+                remove_header_ci(mut next_headers, "content-length")
+                remove_header_ci(mut next_headers, "content-type")
+                (.Get, .None)
+            }
+        } else if (resp.status == 301u16 || resp.status == 302u16) && current.method == .Post {
+            remove_header_ci(mut next_headers, "content-length")
+            remove_header_ci(mut next_headers, "content-type")
+            (.Get, .None)
+        } else {
+            (current.method, current.body.clone())
+        }
+        current = Request {
+            url: next_url,
+            method: next_method,
+            headers: next_headers,
+            body: next_body,
+            follow_redirects: .Some(false),
+            ..current
+        }
+    }
+}
+
+/// Sends `req` manually following `301/302/303/307/308` redirects up to `max_redirects` hops
+/// with `follow_redirects: false`, returning the final response and redacted hop chain.
+pub fn send_with_redirects(move req: Request, max_redirects: u32) -> RedirectResult needs { Transport } fails { Error } {
+    run_redirect_loop(move req, max_redirects)?
+}
+
+/// Sends `req` through `s` manually following `301/302/303/307/308` redirects up to `max_redirects`
+/// hops with `follow_redirects: false` (safe across `Session` reuse via Go `handleModification`).
+pub fn Session.send_with_redirects(s: Session, move req: Request, max_redirects: u32) -> RedirectResult needs { Transport } fails { Error } {
+    let merged = merge_session_request(s, move req)
+    run_redirect_loop(move merged, max_redirects)?
+}

@@ -1,6 +1,6 @@
 # AGENTS.md — Setup and Usage Guide for AI Coding Agents
 
-Use this file when installing, configuring, or writing Blood code against `ahmethacibalgil/blood-tls-client` (`v0.1.1`).
+Use this file when installing, configuring, or writing Blood code against `ahmethacibalgil/blood-tls-client` (`v0.2.0`).
 
 ## 1. Prerequisites
 - Blood compiler `v0.0.23` (`blood --version`).
@@ -17,7 +17,7 @@ Download and run `native/fetch_or_build.sh` from the repository:
 
 ```sh
 # macOS (downloads v1.18.1, verifies SHA-256, patches @rpath install_name + ad-hoc signs on a staging copy, installs to /opt/homebrew/lib or /usr/local/lib)
-curl -fsSLO https://raw.githubusercontent.com/ahmethacibalgil/blood-tls-client/v0.1.1/native/fetch_or_build.sh
+curl -fsSLO https://raw.githubusercontent.com/ahmethacibalgil/blood-tls-client/v0.2.0/native/fetch_or_build.sh
 chmod +x fetch_or_build.sh
 ./fetch_or_build.sh --install
 ```
@@ -37,7 +37,7 @@ To compile from Go source instead of using the prebuilt release (requires `go` a
 
 ### Option A: Pure library / unit tests only (no FFI, no native binary)
 ```sh
-blood pkg add github:ahmethacibalgil/blood-tls-client@v0.1.1 --name tls_client --path core --caps Random
+blood pkg add github:ahmethacibalgil/blood-tls-client@v0.2.0 --name tls_client --path core --caps Random
 ```
 Manifest snippet:
 ```blood
@@ -47,7 +47,7 @@ Package {
     deps: [
         Dep {
             name: "tls_client"
-            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.1.1", path: "core" }
+            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.2.0", path: "core" }
             caps: [.Random]
         }
     ]
@@ -56,8 +56,8 @@ Package {
 
 ### Option B: Live HTTP app (requires user approval for `allow_ffi: true`)
 ```sh
-blood pkg add github:ahmethacibalgil/blood-tls-client@v0.1.1 --name tls_client --path core --caps Random
-blood pkg add github:ahmethacibalgil/blood-tls-client@v0.1.1 --name tls_client.native --path native --allow-ffi --caps Random
+blood pkg add github:ahmethacibalgil/blood-tls-client@v0.2.0 --name tls_client --path core --caps Random
+blood pkg add github:ahmethacibalgil/blood-tls-client@v0.2.0 --name tls_client.native --path native --allow-ffi --caps Random
 ```
 Manifest snippet:
 ```blood
@@ -68,12 +68,12 @@ Package {
     deps: [
         Dep {
             name: "tls_client"
-            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.1.1", path: "core" }
+            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.2.0", path: "core" }
             caps: [.Random]
         }
         Dep {
             name: "tls_client.native"
-            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.1.1", path: "native" }
+            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.2.0", path: "native" }
             allow_ffi: true
             caps: [.Random]
         }
@@ -101,14 +101,16 @@ If adding **only** `tls_client.native` (e.g. from `blood.supply/registry`) witho
 
 ## 6. API Cheat Sheet (`namespace tls_client`)
 - **HTTP verbs** (`needs { tls_client.Transport } fails { tls_client.Error }`):
-  `send(req)`, `get(url)`, `post(url, move body)`, `put(url, move body)`, `patch(url, move body)`, `delete(url)`, `head(url)`, `options(url)`, `destroy_all()`.
-- **`Request` builders** (all take `move r: Request`):
-  `Request.new(method, url)`, `.with_profile(p)`, `.with_header(k, v)` (ASCII case-insensitive replace), `.with_headers(move map)` (replaces whole map), `.with_header_order(move vec)`, `.with_cookie(move c)`, `.with_body(move body)`, `.with_query(k, v)`, `.with_queries(params)`, `.with_text_body(s)`, `.with_bytes_body(move vec)`, `.with_form_body(fields)`, `.with_json_body(value)`, `.with_bearer_auth(token)`, `.with_basic_auth(user, pass)`, `.with_proxy(url)`, `.with_session_id(id)`, `.with_timeout_ms(ms)`, `.with_follow_redirects(b)`, `.with_force_http1(b)`, `.with_disable_http3(b)`, `.with_insecure_skip_verify(b)`, `.with_response_as_bytes(b)`, `.with_without_cookie_jar(b)`, `.with_random_tls_extension_order(b)`, `.with_catch_panics(b)`, `.with_server_name_overwrite(s)`, `.with_host_override(h)`, `.with_local_address(addr)`, `.with_custom_tls(move cfg)`, `.with_transport_options(move opts)`, `.duplicate()`.
+  `send(req)`, `send_with_redirects(move req, max_redirects)` -> `RedirectResult { response, hops }`, `get(url)`, `post(url, move body)`, `put(url, move body)`, `patch(url, move body)`, `delete(url)`, `head(url)`, `options(url)`, `destroy_all()`.
+- **`Request` builders** (all take `move r: Request`; override fields are `Option<T>` since `v0.2.0`):
+  `Request.new(method, url)`, `.with_profile(p)`, `.with_header(k, v)` (ASCII case-insensitive replace), `.with_headers(move map)` (replaces whole map), `.with_header_order(move vec)`, `.with_cookie(move c)`, `.with_body(move body)`, `.with_query(k, v)`, `.with_queries(params)`, `.with_text_body(s)`, `.with_bytes_body(move vec)`, `.with_form_body(fields)`, `.with_multipart_body(move parts)?` (`needs { std.sys.Random }`), `.with_multipart_body_with_boundary(move parts, boundary)?` (pure), `.with_json_body(value)`, `.with_bearer_auth(token)`, `.with_basic_auth(user, pass)`, `.with_proxy(url)`, `.with_session_id(id)`, `.with_timeout_ms(ms)`, `.with_follow_redirects(b)`, `.with_force_http1(b)`, `.with_disable_http3(b)`, `.with_insecure_skip_verify(b)`, `.with_response_as_bytes(b)`, `.with_without_cookie_jar(b)`, `.with_random_tls_extension_order(b)`, `.with_catch_panics(b)`, `.with_server_name_overwrite(s)`, `.with_host_override(h)`, `.with_local_address(addr)`, `.with_custom_tls(move cfg)`, `.with_transport_options(move opts)`, `.duplicate()`.
+- **`MultipartPart`:** `MultipartPart.text(name, value)`, `.bytes(name, move data)`, `.file(name, filename, content_type, move data)`.
 - **`Body`:** `.Text(str)`, `.Bytes(Vec<u8>)`, `.is_bytes()`.
+- **`RedirectHop` / `RedirectResult`:** `RedirectHop { status, url, location }` (redacted via `redact_proxy_url`), `RedirectResult { response, hops }`.
 - **`Response`:** fields `status: u16`, `target: str`, `protocol: str`, `headers: Map<str, Vec<str>>`, `cookies: Map<str, str>`, `session_id: Option<str>`, `body: Body`; methods `.is_success()`, `.text()?`, `.bytes()`, `.as_text()`, `.as_bytes()`, `.json<T>()?`, `.header(name)` (ASCII case-insensitive), `.header_values(name)`.
 - **`Session` (`linear struct`):**
   `SessionConfig.default()` + `.with_profile`, `.with_header`, `.with_bearer_auth`, `.with_basic_auth`, `.with_header_order`, `.with_proxy`, `.with_timeout_ms`, `.with_follow_redirects`, `.with_force_http1`, `.with_disable_http3`, `.with_insecure_skip_verify`, `.with_random_tls_extension_order`, `.with_response_as_bytes`, `.with_without_cookie_jar`, `.with_catch_panics`, `.with_custom_tls`, `.with_transport_options`.
-  `Session.new(move cfg)?` (`needs { std.sys.Random }`), `Session.with_id(id, move cfg)?`, `.id()`, `.send(req)?`, `.get/.post/.put/.patch/.delete/.head/.options`, `.cookies(url)?`, `.add_cookies(url, move cookies)?`, `Session.close(move s)?`, `Session.close_quiet(move s)`.
+  `Session.new(move cfg)?` (`needs { std.sys.Random }`), `Session.with_id(id, move cfg)?`, `.id()`, `.send(req)?`, `.send_with_redirects(move req, max_redirects)?`, `.get/.post/.put/.patch/.delete/.head/.options`, `.cookies(url)?`, `.add_cookies(url, move cookies)?`, `Session.close(move s)?`, `Session.close_quiet(move s)`.
 - **`Error`:** `Error { kind: Error.Kind, message: str }` where `Error.Kind` is `Ffi | Transport | Json | Malformed | Timeout | InvalidConfig`; helper `.is_timeout()`.
 - **`Profile`:** `Chrome120..Chrome154`, `Brave146`, `Firefox120..Firefox148`, `Safari15_6_1`, `Safari16_0`, `Safari27_2`, `SafariIpad15_6`, `SafariIos16_0..SafariIos26_0`, `Opera89..Opera91`, `OkHttp4Android11..13`, `Cloudscraper`, `Custom(str)`.
 

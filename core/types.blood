@@ -127,22 +127,22 @@ pub struct TransportOptions {
 pub struct Request {
     pub method: Method = .Get
     pub url: str
-    pub profile: Profile = .Chrome133
+    pub profile: Option<Profile> = .None
     pub headers: Map<str, str> = Map.new()
     pub header_order: Vec<str> = []
     pub cookies: Vec<Cookie> = []
     pub body: Option<Body> = .None
     pub proxy_url: Option<str> = .None
     pub session_id: Option<str> = .None
-    pub timeout_ms: u64 = DEFAULT_TIMEOUT_MS
-    pub follow_redirects: bool = true
-    pub force_http1: bool = false
-    pub disable_http3: bool = false
-    pub insecure_skip_verify: bool = false
-    pub random_tls_extension_order: bool = true
-    pub response_as_bytes: bool = false
-    pub without_cookie_jar: bool = false
-    pub catch_panics: bool = true
+    pub timeout_ms: Option<u64> = .None
+    pub follow_redirects: Option<bool> = .None
+    pub force_http1: Option<bool> = .None
+    pub disable_http3: Option<bool> = .None
+    pub insecure_skip_verify: Option<bool> = .None
+    pub random_tls_extension_order: Option<bool> = .None
+    pub response_as_bytes: Option<bool> = .None
+    pub without_cookie_jar: Option<bool> = .None
+    pub catch_panics: Option<bool> = .None
     pub server_name_overwrite: Option<str> = .None
     pub host_override: Option<str> = .None
     pub local_address: Option<str> = .None
@@ -155,7 +155,7 @@ pub fn Request.new(method: Method, url: str) -> Request {
 }
 
 pub fn Request.with_profile(move r: Request, profile: Profile) -> Request {
-    Request { profile: profile.clone(), ..r }
+    Request { profile: .Some(profile.clone()), ..r }
 }
 
 priv fn has_header_ci(headers: Map<str, str>, name: str) -> bool {
@@ -352,39 +352,39 @@ pub fn Request.with_session_id(move r: Request, session_id: str) -> Request {
 }
 
 pub fn Request.with_timeout_ms(move r: Request, timeout_ms: u64) -> Request {
-    Request { timeout_ms, ..r }
+    Request { timeout_ms: .Some(timeout_ms), ..r }
 }
 
 pub fn Request.with_follow_redirects(move r: Request, follow_redirects: bool) -> Request {
-    Request { follow_redirects, ..r }
+    Request { follow_redirects: .Some(follow_redirects), ..r }
 }
 
 pub fn Request.with_force_http1(move r: Request, force_http1: bool) -> Request {
-    Request { force_http1, ..r }
+    Request { force_http1: .Some(force_http1), ..r }
 }
 
 pub fn Request.with_disable_http3(move r: Request, disable_http3: bool) -> Request {
-    Request { disable_http3, ..r }
+    Request { disable_http3: .Some(disable_http3), ..r }
 }
 
 pub fn Request.with_insecure_skip_verify(move r: Request, insecure_skip_verify: bool) -> Request {
-    Request { insecure_skip_verify, ..r }
+    Request { insecure_skip_verify: .Some(insecure_skip_verify), ..r }
 }
 
 pub fn Request.with_response_as_bytes(move r: Request, response_as_bytes: bool) -> Request {
-    Request { response_as_bytes, ..r }
+    Request { response_as_bytes: .Some(response_as_bytes), ..r }
 }
 
 pub fn Request.with_without_cookie_jar(move r: Request, without_cookie_jar: bool) -> Request {
-    Request { without_cookie_jar, ..r }
+    Request { without_cookie_jar: .Some(without_cookie_jar), ..r }
 }
 
 pub fn Request.with_random_tls_extension_order(move r: Request, random_tls_extension_order: bool) -> Request {
-    Request { random_tls_extension_order, ..r }
+    Request { random_tls_extension_order: .Some(random_tls_extension_order), ..r }
 }
 
 pub fn Request.with_catch_panics(move r: Request, catch_panics: bool) -> Request {
-    Request { catch_panics, ..r }
+    Request { catch_panics: .Some(catch_panics), ..r }
 }
 
 pub fn Request.with_server_name_overwrite(move r: Request, server_name: str) -> Request {
@@ -644,22 +644,29 @@ pub fn encode_request_json(req: Request) -> str fails { Error } {
     if req.url.is_empty() {
         fail Error.invalid_config("request URL must not be empty")
     }
-    if req.timeout_ms == 0 {
+    let timeout_ms = req.timeout_ms ?? DEFAULT_TIMEOUT_MS
+    if timeout_ms == 0 {
         fail Error.invalid_config("timeout_ms must be greater than zero")
     }
-    if req.timeout_ms > MAX_TIMEOUT_MS {
+    if timeout_ms > MAX_TIMEOUT_MS {
         fail Error.invalid_config("timeout_ms exceeds Go time.Duration limit ($MAX_TIMEOUT_MS ms)")
     }
     validate_cookies(req.cookies)?
     let tls_client_identifier: str = match req.custom_tls {
-        .Some(_) => {
-            if req.profile == Profile.default() || req.profile == Profile.Custom("") {
-                ""
-            } else {
-                fail Error.invalid_config("cannot combine custom_tls with explicit profile '${req.profile.identifier()}'; omit with_profile or use Profile.Custom(\"\")")
+        .Some(_) => match req.profile {
+            .None => ""
+            .Some(p) => {
+                if p == Profile.default() || p == Profile.Custom("") {
+                    ""
+                } else {
+                    fail Error.invalid_config("cannot combine custom_tls with explicit profile '${p.identifier()}'; omit with_profile or use Profile.Custom(\"\")")
+                }
             }
         }
-        .None => req.profile.identifier()
+        .None => match req.profile {
+            .Some(p) => p.identifier()
+            .None => Profile.default().identifier()
+        }
     }
     let (is_byte_request, request_body): (bool, Option<str>) = match req.body {
         .None => (false, .None)
@@ -673,16 +680,16 @@ pub fn encode_request_json(req: Request) -> str fails { Error } {
         headers: clone_headers_map(req.headers),
         header_order: clone_str_vec(req.header_order),
         request_cookies: clone_cookies_vec(req.cookies),
-        timeout_milliseconds: req.timeout_ms.to_i64(),
-        catch_panics: req.catch_panics,
-        follow_redirects: req.follow_redirects,
-        force_http1: req.force_http1,
-        disable_http3: req.disable_http3,
-        insecure_skip_verify: req.insecure_skip_verify,
+        timeout_milliseconds: timeout_ms.to_i64(),
+        catch_panics: req.catch_panics ?? true,
+        follow_redirects: req.follow_redirects ?? true,
+        force_http1: req.force_http1 ?? false,
+        disable_http3: req.disable_http3 ?? false,
+        insecure_skip_verify: req.insecure_skip_verify ?? false,
         is_byte_request,
-        is_byte_response: req.response_as_bytes,
-        without_cookie_jar: req.without_cookie_jar,
-        with_random_tls_extension_order: req.random_tls_extension_order,
+        is_byte_response: req.response_as_bytes ?? false,
+        without_cookie_jar: req.without_cookie_jar ?? false,
+        with_random_tls_extension_order: req.random_tls_extension_order ?? true,
         request_body,
         proxy_url: req.proxy_url.clone(),
         session_id: req.session_id.clone(),
