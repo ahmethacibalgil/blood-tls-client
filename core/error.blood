@@ -41,41 +41,128 @@ pub fn Error.invalid_config(message: str) -> Error {
     Error { kind: .InvalidConfig, message: message.clone() }
 }
 
+pub fn Error.is_timeout(e: Error) -> bool {
+    e.kind == .Timeout
+}
+
+priv const BYTE_SLASH: u8 = 47
+priv const BYTE_QUESTION: u8 = 63
+priv const BYTE_HASH: u8 = 35
+priv const BYTE_AT: u8 = 64
+priv const BYTE_SPACE: u8 = 32
+priv const BYTE_DQUOTE: u8 = 34
+priv const BYTE_SQUOTE: u8 = 39
+priv const BYTE_LT: u8 = 60
+priv const BYTE_GT: u8 = 62
+
+/// Returns the byte offset where the RFC 3986 authority ends (`/`, `?`, `#`, or end of string).
+priv fn authority_end(rest: view str) -> u64 {
+    let n = rest.len()
+    loop (i: u64 = 0) {
+        if i >= n { break n }
+        let b = rest.byte(i)
+        if b == BYTE_SLASH || b == BYTE_QUESTION || b == BYTE_HASH {
+            break i
+        }
+        continue(i + 1)
+    }
+}
+
+/// Returns the byte offset where an embedded URL authority ends inside free-form error text.
+priv fn embedded_authority_end(s: str, start: u64) -> u64 {
+    let n = s.len()
+    loop (i: u64 = start) {
+        if i >= n { break n }
+        let b = s.byte(i)
+        if b <= BYTE_SPACE
+            || b == BYTE_SLASH
+            || b == BYTE_QUESTION
+            || b == BYTE_HASH
+            || b == BYTE_DQUOTE
+            || b == BYTE_SQUOTE
+            || b == BYTE_LT
+            || b == BYTE_GT
+        {
+            break i
+        }
+        continue(i + 1)
+    }
+}
+
 /// Replaces `user[:pass]@` authority credentials in a proxy URL with `***@`.
 /// Returns the original string when no scheme separator or `@` exists in the authority.
 pub fn redact_proxy_url(url: str) -> str {
     let scheme_end = try { url.find("://")? } catch { NotFound { .. } => return url.clone() }
-    let auth_start = scheme_end + 3u64
+    let auth_start = scheme_end + 3
     let rest: view str = url[auth_start..url.len()]
-    let path_rel = try { rest.find("/")? } catch { NotFound { .. } => rest.len() }
-    let authority: view str = rest[0u64..path_rel]
+    let auth_len = authority_end(rest)
+    let authority: view str = rest[0..auth_len]
     let at_rel = authority_last_at(authority)
     let .Some(at_pos) = at_rel else { return url.clone() }
-    let prefix: view str = url[0u64..auth_start]
-    let suffix: view str = url[auth_start + at_pos + 1u64..url.len()]
+    let prefix: view str = url[0..auth_start]
+    let suffix: view str = url[auth_start + at_pos + 1..url.len()]
     "$prefix***@$suffix"
 }
 
 priv fn authority_last_at(authority: view str) -> Option<u64> {
     let n = authority.len()
-    if n == 0u64 { return .None }
+    if n == 0 { return .None }
     loop (i: u64 = n) {
-        if i == 0u64 { break .None }
-        let idx = i - 1u64
-        if authority.byte(idx) == 64u8 {
+        if i == 0 { break .None }
+        let idx = i - 1
+        if authority.byte(idx) == BYTE_AT {
             break .Some(idx)
         }
         continue(idx)
     }
 }
 
-priv fn sanitize_error_message(message: str, proxy_url: Option<str>) -> str {
-    let .Some(raw_proxy) = proxy_url else { return message.clone() }
-    if raw_proxy.is_empty() || !message.contains(raw_proxy) {
+/// Single-pass scanner replacing every `scheme://user[:pass]@host` in free-form error text
+/// with `scheme://***@host`, covering Go URL normalization (percent-encoding, port stripping)
+/// and credentials embedded in `Request.url`.
+priv fn redact_urls_in_text(message: str) -> str {
+    let n = message.len()
+    let out: str = ""
+    let copied: u64 = 0
+    loop (scan: u64 = 0) {
+        if scan >= n { break }
+        let sep = try { message.find_from("://", scan)? } catch { NotFound { .. } => break }
+        let auth_start = sep + 3
+        let auth_end = embedded_authority_end(message, auth_start)
+        if auth_end > auth_start && message.is_char_boundary(auth_start) && message.is_char_boundary(auth_end) {
+            let authority: view str = message[auth_start..auth_end]
+            if authority_last_at(authority) is .Some(at_rel) {
+                let host_start = auth_start + at_rel + 1
+                if at_rel > 0 && host_start < auth_end && message.is_char_boundary(host_start) {
+                    out.push(message[copied..auth_start])
+                    out.push("***@")
+                    copied = host_start
+                }
+            }
+        }
+        continue(auth_end)
+    }
+    if copied == 0 {
         return message.clone()
     }
-    let redacted = redact_proxy_url(raw_proxy)
-    message.replace(raw_proxy, redacted)
+    if copied < n {
+        out.push(message[copied..n])
+    }
+    out
+}
+
+priv fn sanitize_error_message(message: str, proxy_url: Option<str>) -> str {
+    let step1 = match proxy_url {
+        .Some(raw_proxy) => {
+            if !raw_proxy.is_empty() && message.contains(raw_proxy) {
+                message.replace(raw_proxy, redact_proxy_url(raw_proxy))
+            } else {
+                message.clone()
+            }
+        }
+        .None => message.clone()
+    }
+    redact_urls_in_text(step1)
 }
 
 priv fn is_timeout_message(message: str) -> bool {

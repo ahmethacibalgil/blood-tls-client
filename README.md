@@ -45,16 +45,16 @@ The repository is split into two packages following Blood's pure-core / thin-FFI
 ./native/fetch_or_build.sh --install
 ```
 
-On **macOS** (`arm64` / `x86_64`), the script downloads the pinned `v1.18.1` release, verifies its SHA-256 checksum, rewrites the Mach-O install name to `@rpath/libtls-client.dylib` via `install_name_tool`, ad-hoc signs it, and links it into `/opt/homebrew/lib` (or `/usr/local/lib`).
+On **macOS** (`arm64` host; Intel `x86_64` is cross-compile only in Blood `v0.0.23`), the script downloads the pinned `v1.18.1` release, verifies its SHA-256 checksum (fail-closed), rewrites the Mach-O install name to `@rpath/libtls-client.dylib` via `install_name_tool` and ad-hoc signs on a staging copy, then atomically copies it into `/opt/homebrew/lib` (or `/usr/local/lib`) so deleting the download folder never leaves a dangling symlink.
 
-On **Linux** (`x86_64` / `arm64`), Blood rejects `$ORIGIN` in manifest `ld_flags`. After running `./native/fetch_or_build.sh`, install the library system-wide or pass `LD_LIBRARY_PATH`:
+On **Linux** (`x86_64` / `arm64`), Blood rejects `$ORIGIN` in manifest `ld_flags`. Running `./native/fetch_or_build.sh --install` installs into `/usr/local/lib` when writable, or prints the exact `sudo` command and exits non-zero:
 
 ```sh
 sudo install -m 0755 native/libtls-client.so /usr/local/lib/libtls-client.so && sudo ldconfig
 # or: LD_LIBRARY_PATH="$PWD/native" ./your_binary
 ```
 
-To build `libtls-client` from Go source instead of using the prebuilt release (requires `go` and a C compiler):
+To build `libtls-client` from Go source instead of using the prebuilt release (requires `go` and a C compiler; verifies the pinned `v1.18.1` commit SHA and builds with `-mod=readonly`):
 
 ```sh
 ./native/fetch_or_build.sh build --install
@@ -66,11 +66,14 @@ Via `blood pkg add`:
 
 ```sh
 # Pure core only (no FFI, no native binary required)
-blood pkg add github:ahmethacibalgil/blood-tls-client@v0.1.0 --name tls_client --path core --caps Random
+blood pkg add github:ahmethacibalgil/blood-tls-client@v0.1.1 --name tls_client --path core --caps Random
 
 # Optional live FFI backend
-blood pkg add github:ahmethacibalgil/blood-tls-client@v0.1.0 --name tls_client.native --path native --allow-ffi --caps Random
+blood pkg add github:ahmethacibalgil/blood-tls-client@v0.1.1 --name tls_client.native --path native --allow-ffi --caps Random
 ```
+
+> [!NOTE]
+> If you add **only** `tls_client.native` (for example from [blood.supply/registry](https://blood.supply/registry/)) without adding `tls_client` as a direct dependency, add a root `Grant { via: ["tls_client.native", "tls_client"], caps: [.Random] }` in `workspace.blood` (or `package.blood`) so Blood approves `tls_client`'s `.Random` capability for `Session.new`.
 
 Or in `package.blood` directly:
 
@@ -83,7 +86,7 @@ Package {
     deps: [
         Dep {
             name: "tls_client"
-            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.1.0", path: "core" }
+            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.1.1", path: "core" }
             caps: [.Random]
         }
     ]
@@ -100,12 +103,12 @@ Package {
     deps: [
         Dep {
             name: "tls_client"
-            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.1.0", path: "core" }
+            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.1.1", path: "core" }
             caps: [.Random]
         }
         Dep {
             name: "tls_client.native"
-            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.1.0", path: "native" }
+            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.1.1", path: "native" }
             allow_ffi: true
             caps: [.Random]
         }
@@ -205,7 +208,7 @@ let req = tls_client.Request.new(.Get, "https://httpbin.org/ip")
     .with_timeout_ms(10000u64)
 ```
 
-HTTP, HTTPS, and SOCKS5 proxies are supported. If a proxy request fails, `scheme://user:pass@host` is automatically redacted to `scheme://***@host` in `Error.message`.
+HTTP, HTTPS, and SOCKS5 proxies are supported. If a request fails, all `scheme://user:pass@host` credentials (including Go-normalized/percent-encoded proxy URLs and `Request.url` userinfo) are automatically redacted to `scheme://***@host` in `Error.message`.
 
 ### 6. Binary downloads and raw byte uploads
 
@@ -243,10 +246,9 @@ let tls = tls_client.CustomTls {
     pseudo_header_order: .Some([":method", ":authority", ":scheme", ":path"]),
     connection_flow: .Some(15663105u32),
 }
-let base = tls_client.Request.new(.Get, "https://tls.peet.ws/api/all")
-    .with_profile(.Custom(""))
+let req = tls_client.Request.new(.Get, "https://tls.peet.ws/api/all")
     .with_custom_tls(move tls)
-let req = tls_client.Request { random_tls_extension_order: false, ..base }
+    .with_random_tls_extension_order(false)
 let resp = tls_client.send(req)?
 ```
 
@@ -302,8 +304,9 @@ This is a practical v0.1 wrapper, not a drop-in replacement for `curl_cffi`'s as
 - **Synchronous blocking cgo calls:** `bogdanfinn/tls-client` v1.18.1 does not export `requestAsync`/`waitNext`. Calls block the current OS thread and do not yield Blood `PoolTasks` worker slots. Keep `timeout_ms` bounded (default `30000`).
 - **Capability sandbox boundary:** Core `tls_client` has zero FFI and keeps Blood's incremental test verdict cache active. Once you add `tls_client.native` with `allow_ffi: true`, Go opens OS sockets outside Blood's `caps: [.Net]` and `std.sim.SimNet` controls.
 - **Signal handlers:** Go's cgo runtime and Blood's crash-trace handler both install POSIX `sigaction` handlers. If you hit signal conflicts under heavy Go runtime load, run with `BLOOD_BACKTRACE=0`.
-- **Memory freeing:** Every `*char` returned by `libtls-client` is tracked in Go by its JSON `"id"` field. `native/ffi.blood` calls `tls_client.extract_json_id(raw)` and invokes `freeMemory(id)` before full JSON decoding so decode failures never leak Go heap entries.
-- **Session cookies:** `Cookie.expires` is `Option<i64>` and omitted when `.None`. Passing `0` is parsed by Go's `Timestamp.UnmarshalJSON` as `1970-01-01` (already expired).
+- **Memory freeing:** Every normal and error JSON `*char` returned by `libtls-client` is tracked in Go by its JSON `"id"` field. `native/ffi.blood` calls `tls_client.extract_json_id(raw)` and invokes `freeMemory(id)` before full JSON decoding so decode failures never leak Go heap entries. (Upstream's rare `json.Marshal` fallback returns an untracked raw error string with no `"id"`.)
+- **Session cookies:** `Cookie.expires` is `Option<i64>` and omitted when `.None`. Passing `expires: .Some(0)` is rejected with `Error.Kind.InvalidConfig` (Go's `Timestamp.UnmarshalJSON` would treat `0` as `1970-01-01` and immediately evict the cookie). Go's zero-time sentinel (`-62135596800`) on decoded session cookies is normalized back to `.None` so `s.cookies(url)` -> `s.add_cookies(url, ...)` round-trips cleanly. Note also that per-request `Request.cookies` are persisted into the session cookie jar by `libtls-client` whenever `without_cookie_jar` is `false`.
+- **Session reuse limits:** Once a `Session`'s first request creates the Go client, upstream `handleModification` only updates `proxy_url` and `follow_redirects` on subsequent requests. Configure client-level settings (`profile`, `custom_tls`, `timeout_ms`, `force_http1`, `disable_http3`, `insecure_skip_verify`, `without_cookie_jar`, `transport_options`) on `SessionConfig` up front. (In `v0.1.x`, boolean flags on `SessionConfig` cannot be flipped back per request; full `Option<T>` session/request separation is planned for `v0.2`.)
 - **No WebSockets in v0.1:** `wsConnect`/`wsRead`/`wsWrite`/`wsClose`/`wsStats` are intentionally omitted from the v0.1 binding surface.
 - **Platform verification:** Developed and live-tested on macOS `arm64`. Linux (`x86_64`) is wired into GitHub Actions; Windows `.dll` support is not yet tested.
 

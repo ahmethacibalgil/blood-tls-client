@@ -2,7 +2,12 @@
 namespace tls_client
 
 /// Long-lived defaults applied to every request sent through a `Session`.
-/// Per-request fields on `Request` override these defaults when set.
+///
+/// Note: `libtls-client` initializes the underlying HTTP client on the first request for a
+/// `session_id`; on subsequent requests, upstream only updates `proxy_url` and `follow_redirects`
+/// (`handleModification`). Client-level settings (`profile`, `custom_tls`, `timeout_ms`,
+/// `force_http1`, `disable_http3`, `insecure_skip_verify`, `without_cookie_jar`,
+/// `transport_options`) should be configured here before the first request.
 pub struct SessionConfig {
     pub profile: Profile = .Chrome133
     pub default_headers: Map<str, str> = Map.new()
@@ -17,6 +22,8 @@ pub struct SessionConfig {
     pub response_as_bytes: bool = false
     pub without_cookie_jar: bool = false
     pub catch_panics: bool = true
+    pub custom_tls: Option<CustomTls> = .None
+    pub transport_options: Option<TransportOptions> = .None
 }
 
 pub fn SessionConfig.default() -> SessionConfig {
@@ -29,17 +36,21 @@ pub fn SessionConfig.with_profile(move c: SessionConfig, profile: Profile) -> Se
 
 pub fn SessionConfig.with_header(move c: SessionConfig, name: str, value: str) -> SessionConfig {
     let h = c.default_headers
-    h.insert(name.clone(), value.clone())
+    insert_header_ci(mut h, name, value)
     SessionConfig { default_headers: h, ..c }
 }
 
 pub fn SessionConfig.with_bearer_auth(move c: SessionConfig, token: str) -> SessionConfig {
-    c.with_header("authorization", "Bearer $token")
+    let h = c.default_headers
+    insert_header_ci_owned(mut h, "authorization", "Bearer $token")
+    SessionConfig { default_headers: h, ..c }
 }
 
 pub fn SessionConfig.with_basic_auth(move c: SessionConfig, username: str, password: str) -> SessionConfig {
     let value = encode_basic_auth_header(username, password)
-    c.with_header("authorization", value)
+    let h = c.default_headers
+    insert_header_ci_owned(mut h, "authorization", move value)
+    SessionConfig { default_headers: h, ..c }
 }
 
 pub fn SessionConfig.with_header_order(move c: SessionConfig, move header_order: Vec<str>) -> SessionConfig {
@@ -68,6 +79,30 @@ pub fn SessionConfig.with_response_as_bytes(move c: SessionConfig, response_as_b
 
 pub fn SessionConfig.with_without_cookie_jar(move c: SessionConfig, without_cookie_jar: bool) -> SessionConfig {
     SessionConfig { without_cookie_jar, ..c }
+}
+
+pub fn SessionConfig.with_force_http1(move c: SessionConfig, force_http1: bool) -> SessionConfig {
+    SessionConfig { force_http1, ..c }
+}
+
+pub fn SessionConfig.with_disable_http3(move c: SessionConfig, disable_http3: bool) -> SessionConfig {
+    SessionConfig { disable_http3, ..c }
+}
+
+pub fn SessionConfig.with_random_tls_extension_order(move c: SessionConfig, random_tls_extension_order: bool) -> SessionConfig {
+    SessionConfig { random_tls_extension_order, ..c }
+}
+
+pub fn SessionConfig.with_catch_panics(move c: SessionConfig, catch_panics: bool) -> SessionConfig {
+    SessionConfig { catch_panics, ..c }
+}
+
+pub fn SessionConfig.with_custom_tls(move c: SessionConfig, move custom_tls: CustomTls) -> SessionConfig {
+    SessionConfig { custom_tls: .Some(move custom_tls), ..c }
+}
+
+pub fn SessionConfig.with_transport_options(move c: SessionConfig, move transport_options: TransportOptions) -> SessionConfig {
+    SessionConfig { transport_options: .Some(move transport_options), ..c }
 }
 
 /// Persistent session backed by `libtls-client`'s session table and cookie jar.
@@ -101,7 +136,7 @@ pub fn Session.id(s: Session) -> view str {
 priv fn merge_session_request(s: Session, move req: Request) -> Request {
     let headers: Map<str, str> = clone_headers_map(s.config.default_headers)
     req.headers.for_each { k, v =>
-        headers.insert(k.clone(), v.clone())
+        insert_header_ci(mut headers, k, v)
     }
     let header_order: Vec<str> = if req.header_order.is_empty() {
         clone_str_vec(s.config.header_order)
@@ -110,7 +145,7 @@ priv fn merge_session_request(s: Session, move req: Request) -> Request {
     }
     let proxy_url: Option<str> = match req.proxy_url {
         .Some(p) => .Some(p)
-        .None => clone_opt_str(s.config.proxy_url)
+        .None => s.config.proxy_url.clone()
     }
     let timeout_ms: u64 = if req.timeout_ms == DEFAULT_TIMEOUT_MS {
         s.config.timeout_ms
@@ -118,9 +153,17 @@ priv fn merge_session_request(s: Session, move req: Request) -> Request {
         req.timeout_ms
     }
     let profile: Profile = if req.profile == Profile.default() {
-        s.config.profile
+        s.config.profile.clone()
     } else {
         req.profile
+    }
+    let custom_tls: Option<CustomTls> = match req.custom_tls {
+        .Some(c) => .Some(move c)
+        .None => s.config.custom_tls.clone()
+    }
+    let transport_options: Option<TransportOptions> = match req.transport_options {
+        .Some(o) => .Some(move o)
+        .None => s.config.transport_options.clone()
     }
     Request {
         method: req.method,
@@ -144,8 +187,8 @@ priv fn merge_session_request(s: Session, move req: Request) -> Request {
         server_name_overwrite: req.server_name_overwrite,
         host_override: req.host_override,
         local_address: req.local_address,
-        custom_tls: req.custom_tls,
-        transport_options: req.transport_options,
+        custom_tls,
+        transport_options,
     }
 }
 

@@ -49,10 +49,9 @@ priv fn run() -> () needs { tls_client.Transport, std.sys.Stdio } fails { tls_cl
         connection_flow: .Some(15663105u32),
     }
 
-    let base_req = tls_client.Request.new(.Get, "https://tls.peet.ws/api/all")
-        .with_profile(.Custom(""))
+    let req = tls_client.Request.new(.Get, "https://tls.peet.ws/api/all")
         .with_custom_tls(move tls)
-    let req = tls_client.Request { random_tls_extension_order: false, ..base_req }
+        .with_random_tls_extension_order(false)
     let resp = tls_client.send(req)?
     let info = resp.json<PeetPayload>()?
     std.sys.Stdio.write_out("custom_ja3  proto=${info.http_version}  ja3=${info.tls.ja3_hash}  ja4=${info.tls.ja4}  h2=${info.http2.akamai_fingerprint_hash}\n")?

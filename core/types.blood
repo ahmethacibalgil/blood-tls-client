@@ -2,6 +2,10 @@
 namespace tls_client
 
 pub const DEFAULT_TIMEOUT_MS: u64 = 30000
+/// Upper bound matching `i64::MAX / 1_000_000` so Go's `time.Duration(ms) * time.Millisecond` never overflows.
+pub const MAX_TIMEOUT_MS: u64 = 9223372036854
+/// Unix timestamp emitted by Go's `time.Time{}.Unix()` for session cookies without an expiry.
+priv const GO_ZERO_TIME_UNIX: i64 = -62135596800
 
 @derive(std.Eq, std.Show, Copy)
 pub enum Method {
@@ -154,12 +158,51 @@ pub fn Request.with_profile(move r: Request, profile: Profile) -> Request {
     Request { profile: profile.clone(), ..r }
 }
 
+priv fn has_header_ci(headers: Map<str, str>, name: str) -> bool {
+    if headers.contains(name) {
+        return true
+    }
+    let keys = headers.keys_view()
+    for i in 0..keys.len() {
+        if std.text.eq_ignore_ascii_case(keys[i], name) {
+            return true
+        }
+    }
+    false
+}
+
+/// Inserts a header replacing any existing entry matching ASCII case-insensitively.
+priv fn insert_header_ci_owned(mut headers: Map<str, str>, move name: str, move value: str) {
+    if !headers.contains(name) {
+        let keys = headers.keys_view()
+        let existing: Option<str> = {
+            let found: Option<str> = .None
+            for i in 0..keys.len() {
+                if std.text.eq_ignore_ascii_case(keys[i], name) {
+                    found = .Some(keys[i].clone())
+                    break
+                }
+            }
+            found
+        }
+        if existing is .Some(old_key) {
+            let _ = headers.shift_remove(old_key)
+        }
+    }
+    headers.insert(move name, move value)
+}
+
+priv fn insert_header_ci(mut headers: Map<str, str>, name: str, value: str) {
+    insert_header_ci_owned(mut headers, name.clone(), value.clone())
+}
+
 pub fn Request.with_header(move r: Request, name: str, value: str) -> Request {
     let h = r.headers
-    h.insert(name.clone(), value.clone())
+    insert_header_ci(mut h, name, value)
     Request { headers: h, ..r }
 }
 
+/// Replaces the entire request header map with `headers` (does not merge with prior headers).
 pub fn Request.with_headers(move r: Request, move headers: Map<str, str>) -> Request {
     Request { headers, ..r }
 }
@@ -186,9 +229,40 @@ pub fn Request.with_bytes_body(move r: Request, move data: Vec<u8>) -> Request {
     Request { body: .Some(.Bytes(move data)), ..r }
 }
 
+priv fn append_query_pairs(base: str, params: Vec<(str, str)>) -> str {
+    if params.is_empty() {
+        return base.clone()
+    }
+    let frag_pos = try { base.find("#")? } catch { NotFound { .. } => base.len() }
+    let head: view str = base[0..frag_pos]
+    let frag: view str = base[frag_pos..base.len()]
+    let out: str = head.to_owned()
+    let has_query = head.contains("?")
+    let trailing_sep = head.ends_with("?") || head.ends_with("&")
+    for i in 0..params.len() {
+        if i == 0 {
+            if !has_query {
+                out.push("?")
+            } else if !trailing_sep {
+                out.push("&")
+            }
+        } else {
+            out.push("&")
+        }
+        let (k, v) = params[i]
+        std.enc.push_percent(mut out, k, std.enc.PercentSet.Component)
+        out.push("=")
+        std.enc.push_percent(mut out, v, std.enc.PercentSet.Component)
+    }
+    if frag.len() > 0 {
+        out.push(frag)
+    }
+    out
+}
+
 priv fn append_query_pair(base: str, key: str, value: str) -> str {
     let frag_pos = try { base.find("#")? } catch { NotFound { .. } => base.len() }
-    let head: view str = base[0u64..frag_pos]
+    let head: view str = base[0..frag_pos]
     let frag: view str = base[frag_pos..base.len()]
     let out: str = head.to_owned()
     if !head.contains("?") {
@@ -199,7 +273,7 @@ priv fn append_query_pair(base: str, key: str, value: str) -> str {
     std.enc.push_percent(mut out, key, std.enc.PercentSet.Component)
     out.push("=")
     std.enc.push_percent(mut out, value, std.enc.PercentSet.Component)
-    if frag.len() > 0u64 {
+    if frag.len() > 0 {
         out.push(frag)
     }
     out
@@ -207,8 +281,8 @@ priv fn append_query_pair(base: str, key: str, value: str) -> str {
 
 priv fn encode_form_pairs(fields: Vec<(str, str)>) -> str {
     let out: str = ""
-    for i in 0u64..fields.len() {
-        if i > 0u64 { out.push("&") }
+    for i in 0..fields.len() {
+        if i > 0 { out.push("&") }
         let (k, v) = fields[i]
         std.enc.push_percent(mut out, k, std.enc.PercentSet.Form)
         out.push("=")
@@ -229,31 +303,44 @@ pub fn Request.with_query(move r: Request, key: str, value: str) -> Request {
 }
 
 pub fn Request.with_queries(move r: Request, params: Vec<(str, str)>) -> Request {
-    let next_url = r.url.clone()
-    for i in 0u64..params.len() {
-        let (k, v) = params[i]
-        next_url = append_query_pair(next_url, k, v)
+    if params.is_empty() {
+        return r
     }
+    let next_url = append_query_pairs(r.url, params)
     Request { url: next_url, ..r }
 }
 
+/// Encodes `fields` as `application/x-www-form-urlencoded`. Sets `content-type` only if not already set.
 pub fn Request.with_form_body(move r: Request, fields: Vec<(str, str)>) -> Request {
     let encoded = encode_form_pairs(fields)
-    r.with_header("content-type", "application/x-www-form-urlencoded").with_text_body(encoded)
+    let h = r.headers
+    if !has_header_ci(h, "content-type") {
+        insert_header_ci_owned(mut h, "content-type", "application/x-www-form-urlencoded")
+    }
+    Request { headers: h, body: .Some(.Text(move encoded)), ..r }
 }
 
 pub fn Request.with_bearer_auth(move r: Request, token: str) -> Request {
-    r.with_header("authorization", "Bearer $token")
+    let h = r.headers
+    insert_header_ci_owned(mut h, "authorization", "Bearer $token")
+    Request { headers: h, ..r }
 }
 
 pub fn Request.with_basic_auth(move r: Request, username: str, password: str) -> Request {
     let value = encode_basic_auth_header(username, password)
-    r.with_header("authorization", value)
+    let h = r.headers
+    insert_header_ci_owned(mut h, "authorization", move value)
+    Request { headers: h, ..r }
 }
 
+/// Encodes `value` as JSON. Sets `content-type: application/json` only if no `content-type` header is already set.
 pub fn Request.with_json_body<T: std.Json>(move r: Request, value: T) -> Request {
     let encoded = std.json.encode(value)
-    r.with_header("content-type", "application/json").with_text_body(encoded)
+    let h = r.headers
+    if !has_header_ci(h, "content-type") {
+        insert_header_ci_owned(mut h, "content-type", "application/json")
+    }
+    Request { headers: h, body: .Some(.Text(move encoded)), ..r }
 }
 
 pub fn Request.with_proxy(move r: Request, proxy_url: str) -> Request {
@@ -292,12 +379,61 @@ pub fn Request.with_without_cookie_jar(move r: Request, without_cookie_jar: bool
     Request { without_cookie_jar, ..r }
 }
 
+pub fn Request.with_random_tls_extension_order(move r: Request, random_tls_extension_order: bool) -> Request {
+    Request { random_tls_extension_order, ..r }
+}
+
+pub fn Request.with_catch_panics(move r: Request, catch_panics: bool) -> Request {
+    Request { catch_panics, ..r }
+}
+
+pub fn Request.with_server_name_overwrite(move r: Request, server_name: str) -> Request {
+    Request { server_name_overwrite: .Some(server_name.clone()), ..r }
+}
+
+pub fn Request.with_host_override(move r: Request, host: str) -> Request {
+    Request { host_override: .Some(host.clone()), ..r }
+}
+
+pub fn Request.with_local_address(move r: Request, local_address: str) -> Request {
+    Request { local_address: .Some(local_address.clone()), ..r }
+}
+
 pub fn Request.with_custom_tls(move r: Request, move custom_tls: CustomTls) -> Request {
     Request { custom_tls: .Some(move custom_tls), ..r }
 }
 
 pub fn Request.with_transport_options(move r: Request, move transport_options: TransportOptions) -> Request {
     Request { transport_options: .Some(move transport_options), ..r }
+}
+
+/// Returns an owned deep copy of `r` (useful for retry loops with `Session.send`).
+pub fn Request.duplicate(r: Request) -> Request {
+    Request {
+        method: r.method,
+        url: r.url.clone(),
+        profile: r.profile.clone(),
+        headers: clone_headers_map(r.headers),
+        header_order: clone_str_vec(r.header_order),
+        cookies: clone_cookies_vec(r.cookies),
+        body: r.body.clone(),
+        proxy_url: r.proxy_url.clone(),
+        session_id: r.session_id.clone(),
+        timeout_ms: r.timeout_ms,
+        follow_redirects: r.follow_redirects,
+        force_http1: r.force_http1,
+        disable_http3: r.disable_http3,
+        insecure_skip_verify: r.insecure_skip_verify,
+        random_tls_extension_order: r.random_tls_extension_order,
+        response_as_bytes: r.response_as_bytes,
+        without_cookie_jar: r.without_cookie_jar,
+        catch_panics: r.catch_panics,
+        server_name_overwrite: r.server_name_overwrite.clone(),
+        host_override: r.host_override.clone(),
+        local_address: r.local_address.clone(),
+        custom_tls: r.custom_tls.clone(),
+        transport_options: r.transport_options.clone(),
+    }
 }
 
 pub struct Response {
@@ -320,17 +456,13 @@ pub fn Response.duplicate(r: Response) -> Response {
     r.cookies.for_each { k, v =>
         cookies.insert(k.clone(), v.clone())
     }
-    let sid: Option<str> = match r.session_id {
-        .Some(s) => .Some(s.clone())
-        .None => .None
-    }
     Response {
         status: r.status,
         target: r.target.clone(),
         protocol: r.protocol.clone(),
         headers,
         cookies,
-        session_id: sid,
+        session_id: r.session_id.clone(),
         body: r.body.clone(),
     }
 }
@@ -424,7 +556,7 @@ priv struct WireRequestInput {
     is_byte_request: bool
     is_byte_response: bool
     without_cookie_jar: bool
-    with_random_tls_extension_order: bool = false
+    @std.Json(rename: "withRandomTLSExtensionOrder") with_random_tls_extension_order: bool = false
     @std.Json(omit_empty: true) request_body: Option<str> = .None
     @std.Json(omit_empty: true) proxy_url: Option<str> = .None
     @std.Json(omit_empty: true) session_id: Option<str> = .None
@@ -499,10 +631,12 @@ priv fn clone_cookies_vec(src: Vec<Cookie>) -> Vec<Cookie> {
     [c.clone() for c in src]
 }
 
-priv fn clone_opt_str(src: Option<str>) -> Option<str> {
-    match src {
-        .Some(s) => .Some(s.clone())
-        .None => .None
+priv fn validate_cookies(cookies: Vec<Cookie>) fails { Error } {
+    for i in 0..cookies.len() {
+        let c = cookies[i]
+        if c.expires is .Some(0i64) {
+            fail Error.invalid_config("cookie '${c.name}' has expires=0 (1970-01-01, immediately expired); use expires: .None for session cookies")
+        }
     }
 }
 
@@ -510,11 +644,22 @@ pub fn encode_request_json(req: Request) -> str fails { Error } {
     if req.url.is_empty() {
         fail Error.invalid_config("request URL must not be empty")
     }
-    if req.timeout_ms == 0u64 {
+    if req.timeout_ms == 0 {
         fail Error.invalid_config("timeout_ms must be greater than zero")
     }
-    if req.timeout_ms > std.i64.MAX.to_u64() {
-        fail Error.invalid_config("timeout_ms exceeds i64::MAX")
+    if req.timeout_ms > MAX_TIMEOUT_MS {
+        fail Error.invalid_config("timeout_ms exceeds Go time.Duration limit ($MAX_TIMEOUT_MS ms)")
+    }
+    validate_cookies(req.cookies)?
+    let tls_client_identifier: str = match req.custom_tls {
+        .Some(_) => {
+            if req.profile == Profile.default() || req.profile == Profile.Custom("") {
+                ""
+            } else {
+                fail Error.invalid_config("cannot combine custom_tls with explicit profile '${req.profile.identifier()}'; omit with_profile or use Profile.Custom(\"\")")
+            }
+        }
+        .None => req.profile.identifier()
     }
     let (is_byte_request, request_body): (bool, Option<str>) = match req.body {
         .None => (false, .None)
@@ -524,7 +669,7 @@ pub fn encode_request_json(req: Request) -> str fails { Error } {
     let wire = WireRequestInput {
         request_method: req.method.as_str(),
         request_url: req.url.clone(),
-        tls_client_identifier: req.profile.identifier(),
+        tls_client_identifier,
         headers: clone_headers_map(req.headers),
         header_order: clone_str_vec(req.header_order),
         request_cookies: clone_cookies_vec(req.cookies),
@@ -539,11 +684,11 @@ pub fn encode_request_json(req: Request) -> str fails { Error } {
         without_cookie_jar: req.without_cookie_jar,
         with_random_tls_extension_order: req.random_tls_extension_order,
         request_body,
-        proxy_url: clone_opt_str(req.proxy_url),
-        session_id: clone_opt_str(req.session_id),
-        server_name_overwrite: clone_opt_str(req.server_name_overwrite),
-        request_host_override: clone_opt_str(req.host_override),
-        local_address: clone_opt_str(req.local_address),
+        proxy_url: req.proxy_url.clone(),
+        session_id: req.session_id.clone(),
+        server_name_overwrite: req.server_name_overwrite.clone(),
+        request_host_override: req.host_override.clone(),
+        local_address: req.local_address.clone(),
         custom_tls_client: req.custom_tls.clone(),
         transport_options: req.transport_options.clone(),
     }
@@ -612,7 +757,8 @@ pub fn encode_get_cookies_json(session_id: str, url: str) -> str {
     std.json.encode(WireGetCookiesInput { session_id: session_id.clone(), url: url.clone() })
 }
 
-pub fn encode_add_cookies_json(session_id: str, url: str, cookies: Vec<Cookie>) -> str {
+pub fn encode_add_cookies_json(session_id: str, url: str, cookies: Vec<Cookie>) -> str fails { Error } {
+    validate_cookies(cookies)?
     std.json.encode(WireAddCookiesInput { session_id: session_id.clone(), url: url.clone(), cookies: cookies.clone() })
 }
 
@@ -623,5 +769,24 @@ pub fn decode_cookies_output(raw: str) -> Vec<Cookie> fails { Error } {
     if wire.status is .Some(0i64) {
         fail transport_error_from_wire(wire.body ?? "session cookie operation failed", .None)
     }
-    wire.cookies ?? []
+    let raw_cookies = wire.cookies ?? []
+    let out: Vec<Cookie> = Vec.with_capacity(raw_cookies.len())
+    for i in 0..raw_cookies.len() {
+        let c = raw_cookies[i]
+        let normalized_expires: Option<i64> = match c.expires {
+            .Some(ts) => if ts == GO_ZERO_TIME_UNIX { .None } else { .Some(ts) }
+            .None => .None
+        }
+        out.push(Cookie {
+            name: c.name.clone(),
+            value: c.value.clone(),
+            path: c.path.clone(),
+            domain: c.domain.clone(),
+            expires: normalized_expires,
+            max_age: c.max_age,
+            secure: c.secure,
+            http_only: c.http_only,
+        })
+    }
+    out
 }

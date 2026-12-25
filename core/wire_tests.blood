@@ -120,13 +120,33 @@ test "extract_json_id handles whitespace, nesting, escapes, and malformed fallba
     assert extract_json_id("raw marshal error string") is .None
     assert extract_json_id("") is .None
     assert extract_json_id("{\"id\":\"unterminated") is .None
+    assert extract_json_id("{\"id\":\"\"}") is .None
+    assert extract_json_id("{\"id\":123}") is .None
+    assert extract_json_id("{\"id\":\"a\\\"b\"}") == .Some("a\"b")
+    assert extract_json_id("{\"\\u0069d\":\"escaped-key\"}") == .Some("escaped-key")
+    assert extract_json_id("{\"bad\":{],\"id\":\"after-mismatch\"}") is .None
 }
 
-test "redact_proxy_url masks authority credentials only" {
+test "redact_proxy_url and sanitize_error_message cover RFC 3986 boundaries and Go URL normalization" {
     assert redact_proxy_url("http://user:pass@127.0.0.1:8080") == "http://***@127.0.0.1:8080"
     assert redact_proxy_url("socks5://user@proxy.local:1080/path") == "socks5://***@proxy.local:1080/path"
+    assert redact_proxy_url("http://user:pass@proxy.local:8080?email=a@b") == "http://***@proxy.local:8080?email=a@b"
+    assert redact_proxy_url("http://user:pass@proxy.local:8080#a@b") == "http://***@proxy.local:8080#a@b"
     assert redact_proxy_url("http://127.0.0.1:8080") == "http://127.0.0.1:8080"
     assert redact_proxy_url("not-a-url") == "not-a-url"
+
+    // Go percent-encodes special chars or normalizes proxy URL, and may echo Request.url credentials.
+    let norm_json = "{\"id\":\"e-norm\",\"status\":0,\"body\":\"proxyconnect http://alice:p%40ss@127.0.0.1:8080 failed fetching https://bob:tok123@[::1]:8443/api\",\"headers\":null,\"cookies\":null}"
+    let norm_err: Error = try {
+        let _ = decode_response_json(norm_json, false, .Some("http://alice:p@ss@127.0.0.1:8080/"))?
+        Error.ffi("expected failure")
+    } catch {
+        e => e
+    }
+    assert !norm_err.message.contains("p%40ss")
+    assert !norm_err.message.contains("tok123")
+    assert norm_err.message.contains("http://***@127.0.0.1:8080")
+    assert norm_err.message.contains("https://***@[::1]:8443/api")
 }
 
 test "Transport.Fixed mocks requests and Session merges defaults cleanly" {
@@ -262,4 +282,109 @@ test "public verb helpers, Request/SessionConfig builders, and Response helpers 
         assert p5?.is_success()
         assert p6?.is_success()
     }
+}
+
+test "v0.1.1 regressions: CustomTls auto-profile, cookie round-trip, timeout cap, headers, and status bounds" {
+    // 1. CustomTls with default profile emits empty tlsClientIdentifier automatically.
+    let custom_default = Request.new(.Get, "https://tls.peet.ws/api/all")
+        .with_custom_tls(CustomTls { ja3_string: .Some("771,4865,0,29,0") })
+        .with_random_tls_extension_order(false)
+    let custom_default_json = encode_request_json(custom_default)?
+    assert custom_default_json.contains("\"tlsClientIdentifier\":\"\"")
+    assert custom_default_json.contains("\"withRandomTLSExtensionOrder\":false")
+
+    // 2. CustomTls combined with an explicit non-default profile fails with InvalidConfig before FFI.
+    let custom_conflict = Request.new(.Get, "https://tls.peet.ws/api/all")
+        .with_profile(.Firefox135)
+        .with_custom_tls(CustomTls { ja3_string: .Some("771,4865,0,29,0") })
+    let conflict_refused = try { let _ = encode_request_json(custom_conflict)?; false } catch {
+        Error { kind, .. } => kind == .InvalidConfig
+    }
+    assert conflict_refused
+
+    // 3. timeout_ms above Go time.Duration limit fails with InvalidConfig.
+    let huge_timeout = Request.new(.Get, "https://example.com").with_timeout_ms(MAX_TIMEOUT_MS + 1)
+    let huge_refused = try { let _ = encode_request_json(huge_timeout)?; false } catch {
+        Error { kind, .. } => kind == .InvalidConfig
+    }
+    assert huge_refused
+
+    // 4. Cookie expires == Some(0) is rejected; Go zero-time (-62135596800) normalizes to .None on decode.
+    let bad_cookie = Cookie { name: "sid", value: "1", expires: .Some(0i64) }
+    let bad_req_cookie = try {
+        let _ = encode_request_json(Request.new(.Get, "https://example.com").with_cookie(move bad_cookie))?
+        false
+    } catch {
+        Error { kind, .. } => kind == .InvalidConfig
+    }
+    assert bad_req_cookie
+
+    let bad_add_cookie = try {
+        let _ = encode_add_cookies_json("s1", "https://example.com", [Cookie { name: "sid", value: "1", expires: .Some(0i64) }])?
+        false
+    } catch {
+        Error { kind, .. } => kind == .InvalidConfig
+    }
+    assert bad_add_cookie
+
+    let zero_time_decoded = decode_cookies_output("{\"id\":\"c-zero\",\"cookies\":[{\"name\":\"sess\",\"value\":\"ok\",\"path\":\"/\",\"domain\":\"example.com\",\"expires\":-62135596800,\"maxAge\":0,\"secure\":false,\"httpOnly\":true}]}")?
+    assert zero_time_decoded.len() == 1
+    assert zero_time_decoded[0].expires is .None
+    let rt_json = encode_add_cookies_json("s1", "https://example.com", zero_time_decoded)?
+    assert !rt_json.contains("\"expires\"")
+
+    // 5. Case-insensitive header deduplication and custom content-type preservation.
+    let dedup_req = Request.new(.Post, "https://example.com")
+        .with_header("Authorization", "Old")
+        .with_bearer_auth("NewTok")
+        .with_header("Content-Type", "application/vnd.api+json")
+        .with_json_body(EchoSample { ok: true, count: 1 })
+    assert dedup_req.headers.len() == 2
+    assert dedup_req.headers.get_view("authorization") == .Some("Bearer NewTok")
+    assert dedup_req.headers.get_view("Content-Type") == .Some("application/vnd.api+json")
+
+    // 6. Request.duplicate and SessionConfig custom_tls / transport_options fallback.
+    let dup = dedup_req.duplicate()
+    assert dup.url == dedup_req.url && dup.headers.len() == 2
+
+    let scfg = SessionConfig.default()
+        .with_header("Authorization", "Bearer SessionTok")
+        .with_force_http1(true)
+        .with_disable_http3(true)
+        .with_random_tls_extension_order(false)
+        .with_catch_panics(false)
+        .with_custom_tls(CustomTls { ja3_string: .Some("771,4865,0,29,0") })
+        .with_transport_options(TransportOptions { disable_keep_alives: .Some(true) })
+    let s = Session.with_id("cfg-fallback", move scfg)?
+    let merged = merge_session_request(s, Request.new(.Get, "https://example.com").with_bearer_auth("ReqTok"))
+    assert merged.headers.len() == 1
+    assert merged.headers.get_view("authorization") == .Some("Bearer ReqTok")
+    assert merged.custom_tls is .Some(_)
+    assert merged.transport_options is .Some(_)
+    assert !merged.random_tls_extension_order
+    assert !merged.catch_panics
+    let stub = Response { status: 200u16, protocol: "h2", body: .Text("ok") }
+    provide { Transport.Fixed(move stub) } {
+        assert Session.close(move s)?
+    }
+
+    // 7. Response status bounds, malformed JSON, invalid base64, and missing ';base64,'.
+    let neg_status = try { let _ = decode_response_json("{\"id\":\"s1\",\"status\":-1,\"body\":\"\"}", false, .None)?; false } catch {
+        Error { kind, .. } => kind == .Malformed
+    }
+    assert neg_status
+    let hi_status = try { let _ = decode_response_json("{\"id\":\"s2\",\"status\":70000,\"body\":\"\"}", false, .None)?; false } catch {
+        Error { kind, .. } => kind == .Malformed
+    }
+    assert hi_status
+    let bad_b64 = try { let _ = decode_response_json("{\"id\":\"s3\",\"status\":200,\"body\":\"data:application/octet-stream;base64,!!!\"}", true, .None)?; false } catch {
+        Error { kind, .. } => kind == .Malformed
+    }
+    assert bad_b64
+    let missing_marker = try { let _ = decode_response_json("{\"id\":\"s4\",\"status\":200,\"body\":\"data:text/plain,hello\"}", true, .None)?; false } catch {
+        Error { kind, .. } => kind == .Malformed
+    }
+    assert missing_marker
+    assert Error.timeout("t").is_timeout()
+    assert !Error.transport("t").is_timeout()
 }

@@ -47,6 +47,45 @@ test "native FFI destroyAll, destroySession, and repeated invalid-URL error free
     }
 }
 
+test "native FFI offline cookie error paths and pre-FFI config guards" {
+    provide { Sys, Live } {
+        let missing_get = try {
+            let _ = tls_client.Transport.get_cookies("no-such-session", "https://example.com")?
+            false
+        } catch {
+            tls_client.Error { kind, .. } => kind == .Transport
+        }
+        assert missing_get
+
+        let missing_add = try {
+            let _ = tls_client.Transport.add_cookies("no-such-session", "https://example.com", [tls_client.Cookie.new("k", "v")])?
+            false
+        } catch {
+            tls_client.Error { kind, .. } => kind == .Transport
+        }
+        assert missing_add
+
+        let bad_exp = try {
+            let _ = tls_client.Transport.add_cookies("no-such-session", "https://example.com", [tls_client.Cookie { name: "k", value: "v", expires: .Some(0i64) }])?
+            false
+        } catch {
+            tls_client.Error { kind, .. } => kind == .InvalidConfig
+        }
+        assert bad_exp
+
+        let bad_custom = try {
+            let req = tls_client.Request.new(.Get, "https://example.com")
+                .with_profile(.Firefox135)
+                .with_custom_tls(tls_client.CustomTls { ja3_string: .Some("771,4865,0,29,0") })
+            let _ = tls_client.send(req)?
+            false
+        } catch {
+            tls_client.Error { kind, .. } => kind == .InvalidConfig
+        }
+        assert bad_custom
+    }
+}
+
 test "live browser profiles produce distinct JA3, JA4, and HTTP/2 fingerprints" {
     provide { std.sys.Host, Sys, Live } {
         if !live_enabled() { return }
@@ -192,10 +231,9 @@ test "live CustomTls JA3 and H2 settings connect cleanly" {
             pseudo_header_order: .Some([":method", ":authority", ":scheme", ":path"]),
             connection_flow: .Some(15663105u32),
         }
-        let base_req = tls_client.Request.new(.Get, "https://tls.peet.ws/api/all")
-            .with_profile(.Custom(""))
+        let req = tls_client.Request.new(.Get, "https://tls.peet.ws/api/all")
             .with_custom_tls(move custom)
-        let req = tls_client.Request { random_tls_extension_order: false, ..base_req }
+            .with_random_tls_extension_order(false)
         let resp = tls_client.send(req)?
         assert resp.is_success()
         let fp = resp.json<PeetResponse>()?
