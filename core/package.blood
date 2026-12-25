@@ -6,7 +6,7 @@
 /// (`native/`).
 Package {
     name: "tls_client"
-    version: "0.2.0"
+    version: "0.2.1"
     src: "."
     caps: [.Random]
     test_caps: [.Random]

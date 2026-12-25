@@ -496,6 +496,20 @@ test "v0.2 multipart encodes deterministically, escapes quotes, and rejects CRLF
         Error { kind, .. } => kind == .InvalidConfig
     }
     assert collision
+
+    // Non-ASCII UTF-8 field names and filenames must never trap on char boundaries.
+    let utf8_parts: Vec<MultipartPart> = [
+        MultipartPart.text("not_ğüşıöç", "merhaba"),
+        MultipartPart.file("belge", "fatura_özet_\"2026\"\\日本語.pdf", "application/pdf", [0x25u8, 0x50u8, 0x44u8, 0x46u8]),
+    ]
+    let utf8_req = Request.new(.Post, "https://example.com/upload")
+        .with_multipart_body_with_boundary(move utf8_parts, "utf8bound")?
+    let utf8_body = match utf8_req.body {
+        .Some(.Bytes(bs)) => std.text.from_utf8_slice(bs.view_of())?
+        _ => ""
+    }
+    assert utf8_body.contains("name=\"not_ğüşıöç\"")
+    assert utf8_body.contains("filename=\"fatura_özet_\\\"2026\\\"\\\\日本語.pdf\"")
 }
 
 layer RedirectMock: Transport {
