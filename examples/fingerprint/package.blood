@@ -1,0 +1,9 @@
+Package {
+    name: "fingerprint"
+    entry: "fingerprint.main"
+    caps: [.Random, .Stdio]
+    deps: [
+        Dep { name: "tls_client", caps: [.Random] }
+        Dep { name: "tls_client.native", allow_ffi: true, caps: [.Random] }
+    ]
+}

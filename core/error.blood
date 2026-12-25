@@ -1,0 +1,96 @@
+/// Typed error model and proxy credential redaction for `tls_client`.
+namespace tls_client
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Error.Kind {
+    Ffi,
+    Transport,
+    Json,
+    Malformed,
+    Timeout,
+    InvalidConfig,
+}
+
+@derive(std.Eq, std.Show)
+pub struct Error {
+    pub kind: Error.Kind
+    pub message: str
+}
+
+pub fn Error.ffi(message: str) -> Error {
+    Error { kind: .Ffi, message: message.clone() }
+}
+
+pub fn Error.transport(message: str) -> Error {
+    Error { kind: .Transport, message: message.clone() }
+}
+
+pub fn Error.json(message: str) -> Error {
+    Error { kind: .Json, message: message.clone() }
+}
+
+pub fn Error.malformed(message: str) -> Error {
+    Error { kind: .Malformed, message: message.clone() }
+}
+
+pub fn Error.timeout(message: str) -> Error {
+    Error { kind: .Timeout, message: message.clone() }
+}
+
+pub fn Error.invalid_config(message: str) -> Error {
+    Error { kind: .InvalidConfig, message: message.clone() }
+}
+
+/// Replaces `user[:pass]@` authority credentials in a proxy URL with `***@`.
+/// Returns the original string when no scheme separator or `@` exists in the authority.
+pub fn redact_proxy_url(url: str) -> str {
+    let scheme_end = try { url.find("://")? } catch { NotFound { .. } => return url.clone() }
+    let auth_start = scheme_end + 3u64
+    let rest: view str = url[auth_start..url.len()]
+    let path_rel = try { rest.find("/")? } catch { NotFound { .. } => rest.len() }
+    let authority: view str = rest[0u64..path_rel]
+    let at_rel = authority_last_at(authority)
+    let .Some(at_pos) = at_rel else { return url.clone() }
+    let prefix: view str = url[0u64..auth_start]
+    let suffix: view str = url[auth_start + at_pos + 1u64..url.len()]
+    "$prefix***@$suffix"
+}
+
+priv fn authority_last_at(authority: view str) -> Option<u64> {
+    let n = authority.len()
+    if n == 0u64 { return .None }
+    loop (i: u64 = n) {
+        if i == 0u64 { break .None }
+        let idx = i - 1u64
+        if authority.byte(idx) == 64u8 {
+            break .Some(idx)
+        }
+        continue(idx)
+    }
+}
+
+priv fn sanitize_error_message(message: str, proxy_url: Option<str>) -> str {
+    let .Some(raw_proxy) = proxy_url else { return message.clone() }
+    if raw_proxy.is_empty() || !message.contains(raw_proxy) {
+        return message.clone()
+    }
+    let redacted = redact_proxy_url(raw_proxy)
+    message.replace(raw_proxy, redacted)
+}
+
+priv fn is_timeout_message(message: str) -> bool {
+    message.contains("Client.Timeout")
+        || message.contains("context deadline exceeded")
+        || message.contains("i/o timeout")
+        || message.contains("timeout awaiting response headers")
+        || message.contains("TLS handshake timeout")
+}
+
+priv fn transport_error_from_wire(message: str, proxy_url: Option<str>) -> Error {
+    let clean = sanitize_error_message(message, proxy_url)
+    if is_timeout_message(clean) {
+        Error.timeout(clean)
+    } else {
+        Error.transport(clean)
+    }
+}

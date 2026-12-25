@@ -1,0 +1,72 @@
+/// Pure-Blood `Transport` service contract, mock layer, and HTTP verb helpers.
+namespace tls_client
+
+/// Mockable transport seam for `tls_client`.
+/// Production code provides `{ tls_client.native.Sys, tls_client.native.Live }`;
+/// unit tests can provide `{ tls_client.Transport.Fixed(resp) }` with zero FFI or network.
+pub shareable service Transport {
+    fn send(req: Request) -> Response fails { Error };
+    fn destroy_session(session_id: str) -> bool fails { Error };
+    fn destroy_all() -> bool fails { Error };
+    fn get_cookies(session_id: str, url: str) -> Vec<Cookie> fails { Error };
+    fn add_cookies(session_id: str, url: str, cookies: Vec<Cookie>) -> Vec<Cookie> fails { Error };
+}
+
+/// Pure, zero-FFI test layer that returns a clone of `resp` for every request.
+pub layer Transport.Fixed(move resp: Response): Transport {
+    fn send(_req: Request) -> Response fails { Error } {
+        resp.duplicate()
+    }
+
+    fn destroy_session(_session_id: str) -> bool fails { Error } {
+        true
+    }
+
+    fn destroy_all() -> bool fails { Error } {
+        true
+    }
+
+    fn get_cookies(_session_id: str, _url: str) -> Vec<Cookie> fails { Error } {
+        []
+    }
+
+    fn add_cookies(_session_id: str, _url: str, cookies: Vec<Cookie>) -> Vec<Cookie> fails { Error } {
+        cookies.clone()
+    }
+}
+
+pub fn send(req: Request) -> Response needs { Transport } fails { Error } {
+    Transport.send(req)?
+}
+
+pub fn get(url: str) -> Response needs { Transport } fails { Error } {
+    Transport.send(Request.new(.Get, url))?
+}
+
+pub fn post(url: str, move body: Body) -> Response needs { Transport } fails { Error } {
+    Transport.send(Request.new(.Post, url).with_body(move body))?
+}
+
+pub fn put(url: str, move body: Body) -> Response needs { Transport } fails { Error } {
+    Transport.send(Request.new(.Put, url).with_body(move body))?
+}
+
+pub fn patch(url: str, move body: Body) -> Response needs { Transport } fails { Error } {
+    Transport.send(Request.new(.Patch, url).with_body(move body))?
+}
+
+pub fn delete(url: str) -> Response needs { Transport } fails { Error } {
+    Transport.send(Request.new(.Delete, url))?
+}
+
+pub fn head(url: str) -> Response needs { Transport } fails { Error } {
+    Transport.send(Request.new(.Head, url))?
+}
+
+pub fn options(url: str) -> Response needs { Transport } fails { Error } {
+    Transport.send(Request.new(.Options, url))?
+}
+
+pub fn destroy_all() -> bool needs { Transport } fails { Error } {
+    Transport.destroy_all()?
+}

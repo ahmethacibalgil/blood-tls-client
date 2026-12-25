@@ -1,0 +1,110 @@
+/// Trap-free JSON top-level `"id"` scanner shared by `tls_client.native` to free Go heap entries
+/// before full JSON decoding runs.
+namespace tls_client
+
+priv fn skip_ws(raw: str, start: u64) -> u64 {
+    let n = raw.len()
+    loop (i: u64 = start) {
+        if i >= n { break n }
+        let b = raw.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            continue(i + 1u64)
+        }
+        break i
+    }
+}
+
+/// Advances past a JSON string starting at `open_quote` (index of `"`).
+/// Returns `(start_content, end_content, next_pos)` or `.None` if unterminated.
+priv fn scan_json_string(raw: str, open_quote: u64) -> Option<(u64, u64, u64)> {
+    let n = raw.len()
+    if open_quote >= n || raw.byte(open_quote) != 34u8 {
+        return .None
+    }
+    let content_start = open_quote + 1u64
+    loop (i: u64 = content_start) {
+        if i >= n { break .None }
+        let b = raw.byte(i)
+        if b == 92u8 {
+            if i + 1u64 >= n { break .None }
+            continue(i + 2u64)
+        }
+        if b == 34u8 {
+            break .Some((content_start, i, i + 1u64))
+        }
+        continue(i + 1u64)
+    }
+}
+
+/// Skips a balanced JSON value starting at `start` (for skipping non-`"id"` top-level fields).
+priv fn skip_json_value(raw: str, start: u64) -> Option<u64> {
+    let n = raw.len()
+    let i = skip_ws(raw, start)
+    if i >= n { return .None }
+    let first = raw.byte(i)
+    if first == 34u8 {
+        let .Some((_, _, next)) = scan_json_string(raw, i) else { return .None }
+        return .Some(next)
+    }
+    if first == 123u8 || first == 91u8 {
+        loop (pos: u64 = i + 1u64, depth: u64 = 1u64) {
+            if pos >= n { break .None }
+            let b = raw.byte(pos)
+            if b == 34u8 {
+                let .Some((_, _, next)) = scan_json_string(raw, pos) else { return .None }
+                continue(next, depth)
+            }
+            if b == 123u8 || b == 91u8 {
+                continue(pos + 1u64, depth + 1u64)
+            }
+            if b == 125u8 || b == 93u8 {
+                if depth == 1u64 { break .Some(pos + 1u64) }
+                continue(pos + 1u64, depth - 1u64)
+            }
+            continue(pos + 1u64, depth)
+        }
+    } else {
+        loop (pos: u64 = i) {
+            if pos >= n { break .Some(pos) }
+            let b = raw.byte(pos)
+            if b == 44u8 || b == 125u8 || b == 93u8 || b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+                break .Some(pos)
+            }
+            continue(pos + 1u64)
+        }
+    }
+}
+
+/// Extracts the top-level `"id"` string value without full JSON decoding or traps.
+/// Returns `.None` if absent, malformed, or non-string (e.g. Go's raw marshal-error fallback).
+pub fn extract_json_id(raw: str) -> Option<str> {
+    let n = raw.len()
+    let i = skip_ws(raw, 0u64)
+    if i >= n || raw.byte(i) != 123u8 {
+        return .None
+    }
+    loop (pos: u64 = skip_ws(raw, i + 1u64)) {
+        if pos >= n { break .None }
+        let b = raw.byte(pos)
+        if b == 125u8 { break .None }
+        if b != 34u8 { break .None }
+        let .Some((ks, ke, after_key)) = scan_json_string(raw, pos) else { break .None }
+        let colon = skip_ws(raw, after_key)
+        if colon >= n || raw.byte(colon) != 58u8 { break .None }
+        let val_start = skip_ws(raw, colon + 1u64)
+        if ke - ks == 2u64 && raw.byte(ks) == 105u8 && raw.byte(ks + 1u64) == 100u8 {
+            let .Some((vs, ve, _)) = scan_json_string(raw, val_start) else { break .None }
+            if ve == vs { break .None }
+            if !raw.is_char_boundary(vs) || !raw.is_char_boundary(ve) { break .None }
+            let id_view: view str = raw[vs..ve]
+            break .Some(id_view.to_owned())
+        }
+        let .Some(after_val) = skip_json_value(raw, val_start) else { break .None }
+        let next = skip_ws(raw, after_val)
+        if next >= n { break .None }
+        if raw.byte(next) == 44u8 {
+            continue(skip_ws(raw, next + 1u64))
+        }
+        break .None
+    }
+}

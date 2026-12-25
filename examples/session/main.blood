@@ -1,0 +1,44 @@
+/// Demonstrates `linear struct Session`, cookies, query params, form bodies, and auth headers.
+namespace session
+
+priv fn run() -> () needs { tls_client.Transport, std.sys.Random, std.sys.Stdio } fails { tls_client.Error, std.sys.IoError } {
+    let cfg = tls_client.SessionConfig.default()
+        .with_profile(.Firefox135)
+        .with_bearer_auth("example-token")
+
+    let s = tls_client.Session.new(move cfg)?
+    defer tls_client.Session.close_quiet(move s)
+
+    let init = s.get("https://httpbin.org/cookies")?
+    std.sys.Stdio.write_out("init: ${init.status} ${init.protocol}\n")?
+
+    let _ = s.add_cookies("https://httpbin.org", [tls_client.Cookie.new("demo", "blood")])?
+    let jar = s.cookies("https://httpbin.org")?
+    std.sys.Stdio.write_out("cookies stored: ${jar.len()}\n")?
+
+    let post_req = tls_client.Request.new(.Post, "https://httpbin.org/post")
+        .with_query("source", "blood tls_client")
+        .with_form_body([("client", "firefox_135"), ("mode", "session")])
+    let resp = s.send(post_req)?
+    let body = resp.text()?
+    let has_cookie = body.contains("demo=blood")
+    std.sys.Stdio.write_out("post: ${resp.status} ${resp.protocol} cookie_sent=$has_cookie\n")?
+}
+
+pub fn main() -> u8 needs { std.sys.Random, std.sys.Stdio } {
+    provide { tls_client.native.Sys, tls_client.native.Live } {
+        try {
+            run()?
+            0u8
+        } catch {
+            tls_client.Error { kind, message } => {
+                std.sys.Stdio.eprintln("tls_client error ($kind): $message")
+                1u8
+            }
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("io error: $kind")
+                1u8
+            }
+        }
+    }
+}

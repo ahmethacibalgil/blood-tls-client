@@ -1,0 +1,47 @@
+/// Compares live JA3, JA4, and HTTP/2 Akamai fingerprints across browser profiles.
+namespace fingerprint
+
+@derive(std.Json)
+priv struct TlsInfo {
+    ja3_hash: str
+    ja4: str
+}
+
+@derive(std.Json)
+priv struct Http2Info {
+    akamai_fingerprint_hash: str
+}
+
+@derive(std.Json)
+priv struct PeetPayload {
+    http_version: str
+    tls: TlsInfo
+    http2: Http2Info
+}
+
+priv fn probe(profile: tls_client.Profile) -> () needs { tls_client.Transport, std.sys.Stdio } fails { tls_client.Error, std.sys.IoError } {
+    let label = profile.identifier()
+    let resp = tls_client.send(tls_client.Request.new(.Get, "https://tls.peet.ws/api/all").with_profile(profile))?
+    let info = resp.json<PeetPayload>()?
+    std.sys.Stdio.write_out("$label  proto=${info.http_version}  ja3=${info.tls.ja3_hash}  ja4=${info.tls.ja4}  h2=${info.http2.akamai_fingerprint_hash}\n")?
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { tls_client.native.Sys, tls_client.native.Live } {
+        try {
+            probe(.Chrome133)?
+            probe(.Firefox135)?
+            probe(.Safari27_2)?
+            0u8
+        } catch {
+            tls_client.Error { kind, message } => {
+                std.sys.Stdio.eprintln("tls_client error ($kind): $message")
+                1u8
+            }
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("io error: $kind")
+                1u8
+            }
+        }
+    }
+}

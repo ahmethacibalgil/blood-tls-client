@@ -1,0 +1,84 @@
+/// Browser TLS/HTTP2/HTTP3 fingerprint profiles supported by `bogdanfinn/tls-client` v1.18.1.
+namespace tls_client
+
+@derive(std.Eq, std.Show)
+pub enum Profile {
+    Chrome120,
+    Chrome124,
+    Chrome131,
+    Chrome133,
+    Chrome144,
+    Chrome146,
+    Chrome150,
+    Chrome152,
+    Chrome154,
+    Brave146,
+    Firefox120,
+    Firefox123,
+    Firefox132,
+    Firefox133,
+    Firefox135,
+    Firefox147,
+    Firefox148,
+    Safari15_6_1,
+    Safari16_0,
+    Safari27_2,
+    SafariIpad15_6,
+    SafariIos16_0,
+    SafariIos17_0,
+    SafariIos18_0,
+    SafariIos18_5,
+    SafariIos26_0,
+    Opera89,
+    Opera90,
+    Opera91,
+    OkHttp4Android11,
+    OkHttp4Android12,
+    OkHttp4Android13,
+    Cloudscraper,
+    Custom(str),
+}
+
+pub fn Profile.default() -> Profile {
+    .Chrome133
+}
+
+/// Wire identifier sent as `tlsClientIdentifier` to `libtls-client`.
+pub fn Profile.identifier(p: Profile) -> str {
+    match p {
+        .Chrome120 => "chrome_120"
+        .Chrome124 => "chrome_124"
+        .Chrome131 => "chrome_131"
+        .Chrome133 => "chrome_133"
+        .Chrome144 => "chrome_144"
+        .Chrome146 => "chrome_146"
+        .Chrome150 => "chrome_150"
+        .Chrome152 => "chrome_152"
+        .Chrome154 => "chrome_154"
+        .Brave146 => "brave_146"
+        .Firefox120 => "firefox_120"
+        .Firefox123 => "firefox_123"
+        .Firefox132 => "firefox_132"
+        .Firefox133 => "firefox_133"
+        .Firefox135 => "firefox_135"
+        .Firefox147 => "firefox_147"
+        .Firefox148 => "firefox_148"
+        .Safari15_6_1 => "safari_15_6_1"
+        .Safari16_0 => "safari_16_0"
+        .Safari27_2 => "safari_27_2"
+        .SafariIpad15_6 => "safari_ipad_15_6"
+        .SafariIos16_0 => "safari_ios_16_0"
+        .SafariIos17_0 => "safari_ios_17_0"
+        .SafariIos18_0 => "safari_ios_18_0"
+        .SafariIos18_5 => "safari_ios_18_5"
+        .SafariIos26_0 => "safari_ios_26_0"
+        .Opera89 => "opera_89"
+        .Opera90 => "opera_90"
+        .Opera91 => "opera_91"
+        .OkHttp4Android11 => "okhttp4_android_11"
+        .OkHttp4Android12 => "okhttp4_android_12"
+        .OkHttp4Android13 => "okhttp4_android_13"
+        .Cloudscraper => "cloudscraper"
+        .Custom(id) => id.clone()
+    }
+}

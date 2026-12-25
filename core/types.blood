@@ -1,0 +1,627 @@
+/// Public request/response types, binary base64 codecs, and `tls-client` v1.18.1 JSON wire DTOs.
+namespace tls_client
+
+pub const DEFAULT_TIMEOUT_MS: u64 = 30000
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Method {
+    Get,
+    Post,
+    Put,
+    Patch,
+    Delete,
+    Head,
+    Options,
+}
+
+pub fn Method.as_str(m: Method) -> str {
+    match m {
+        .Get => "GET"
+        .Post => "POST"
+        .Put => "PUT"
+        .Patch => "PATCH"
+        .Delete => "DELETE"
+        .Head => "HEAD"
+        .Options => "OPTIONS"
+    }
+}
+
+@derive(std.Eq, std.Show)
+pub enum Body {
+    Text(str),
+    Bytes(Vec<u8>),
+}
+
+pub fn Body.is_bytes(b: Body) -> bool {
+    b is .Bytes(_)
+}
+
+@derive(std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Cookie {
+    pub name: str
+    pub value: str
+    pub path: str = "/"
+    pub domain: str = ""
+    /// Unix timestamp in seconds. Leave `.None` for a session cookie (Go treats `0` as expired in 1970).
+    @std.Json(omit_empty: true) pub expires: Option<i64> = .None
+    pub max_age: i64 = 0
+    pub secure: bool = false
+    pub http_only: bool = false
+}
+
+pub fn Cookie.new(name: str, value: str) -> Cookie {
+    Cookie { name: name.clone(), value: value.clone() }
+}
+
+@derive(std.Eq, std.Show, std.Json, Copy)
+@std.Json(rename_all: "camelCase")
+pub struct PriorityParam {
+    pub stream_dep: u32
+    pub exclusive: bool
+    pub weight: u8
+}
+
+@derive(std.Eq, std.Show, std.Json, Copy)
+@std.Json(rename_all: "camelCase")
+pub struct PriorityFrame {
+    pub priority_param: PriorityParam
+    @std.Json(rename: "streamID") pub stream_id: u32
+}
+
+@derive(std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct CandidateCipherSuite {
+    pub kdf_id: str
+    pub aead_id: str
+}
+
+/// Custom TLS and HTTP/2/3 parameters matching `cffi_src/types.go`.
+@derive(std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct CustomTls {
+    @std.Json(omit_empty: true) pub ja3_string: Option<str> = .None
+    @std.Json(omit_empty: true) pub h2_settings: Option<Map<str, u32>> = .None
+    @std.Json(omit_empty: true) pub h2_settings_order: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub h3_settings: Option<Map<str, u64>> = .None
+    @std.Json(omit_empty: true) pub h3_settings_order: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub h3_pseudo_header_order: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub pseudo_header_order: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub header_priority: Option<PriorityParam> = .None
+    @std.Json(omit_empty: true) pub priority_frames: Option<Vec<PriorityFrame>> = .None
+    @std.Json(omit_empty: true) pub cert_compression_algos: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub supported_versions: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub supported_signature_algorithms: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub supported_delegated_credentials_algorithms: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub key_share_curves: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub alpn_protocols: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub alps_protocols: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub connection_flow: Option<u32> = .None
+    @std.Json(omit_empty: true) pub record_size_limit: Option<u16> = .None
+    @std.Json(omit_empty: true) pub stream_id: Option<u32> = .None
+    @std.Json(omit_empty: true) pub allow_http: Option<bool> = .None
+    @std.Json(omit_empty: true) pub h3_priority_param: Option<u32> = .None
+    @std.Json(omit_empty: true) pub h3_send_grease_frames: Option<bool> = .None
+    @std.Json(omit_empty: true) pub trust_anchors_payload: Option<str> = .None
+    @std.Json(rename: "ECHCandidatePayloads", omit_empty: true) pub ech_candidate_payloads: Option<Vec<u16>> = .None
+    @std.Json(rename: "ECHCandidateCipherSuites", omit_empty: true) pub ech_candidate_cipher_suites: Option<Vec<CandidateCipherSuite>> = .None
+}
+
+@derive(std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct TransportOptions {
+    @std.Json(omit_empty: true) pub max_idle_conns: Option<i64> = .None
+    @std.Json(omit_empty: true) pub max_idle_conns_per_host: Option<i64> = .None
+    @std.Json(omit_empty: true) pub max_conns_per_host: Option<i64> = .None
+    @std.Json(omit_empty: true) pub max_response_header_bytes: Option<i64> = .None
+    @std.Json(omit_empty: true) pub write_buffer_size: Option<i64> = .None
+    @std.Json(omit_empty: true) pub read_buffer_size: Option<i64> = .None
+    @std.Json(omit_empty: true) pub disable_keep_alives: Option<bool> = .None
+    @std.Json(omit_empty: true) pub disable_compression: Option<bool> = .None
+}
+
+pub struct Request {
+    pub method: Method = .Get
+    pub url: str
+    pub profile: Profile = .Chrome133
+    pub headers: Map<str, str> = Map.new()
+    pub header_order: Vec<str> = []
+    pub cookies: Vec<Cookie> = []
+    pub body: Option<Body> = .None
+    pub proxy_url: Option<str> = .None
+    pub session_id: Option<str> = .None
+    pub timeout_ms: u64 = DEFAULT_TIMEOUT_MS
+    pub follow_redirects: bool = true
+    pub force_http1: bool = false
+    pub disable_http3: bool = false
+    pub insecure_skip_verify: bool = false
+    pub random_tls_extension_order: bool = true
+    pub response_as_bytes: bool = false
+    pub without_cookie_jar: bool = false
+    pub catch_panics: bool = true
+    pub server_name_overwrite: Option<str> = .None
+    pub host_override: Option<str> = .None
+    pub local_address: Option<str> = .None
+    pub custom_tls: Option<CustomTls> = .None
+    pub transport_options: Option<TransportOptions> = .None
+}
+
+pub fn Request.new(method: Method, url: str) -> Request {
+    Request { method, url: url.clone() }
+}
+
+pub fn Request.with_profile(move r: Request, profile: Profile) -> Request {
+    Request { profile: profile.clone(), ..r }
+}
+
+pub fn Request.with_header(move r: Request, name: str, value: str) -> Request {
+    let h = r.headers
+    h.insert(name.clone(), value.clone())
+    Request { headers: h, ..r }
+}
+
+pub fn Request.with_headers(move r: Request, move headers: Map<str, str>) -> Request {
+    Request { headers, ..r }
+}
+
+pub fn Request.with_header_order(move r: Request, move header_order: Vec<str>) -> Request {
+    Request { header_order, ..r }
+}
+
+pub fn Request.with_cookie(move r: Request, move cookie: Cookie) -> Request {
+    let cs = r.cookies
+    cs.push(move cookie)
+    Request { cookies: cs, ..r }
+}
+
+pub fn Request.with_body(move r: Request, move body: Body) -> Request {
+    Request { body: .Some(move body), ..r }
+}
+
+pub fn Request.with_text_body(move r: Request, text: str) -> Request {
+    Request { body: .Some(.Text(text.clone())), ..r }
+}
+
+pub fn Request.with_bytes_body(move r: Request, move data: Vec<u8>) -> Request {
+    Request { body: .Some(.Bytes(move data)), ..r }
+}
+
+priv fn append_query_pair(base: str, key: str, value: str) -> str {
+    let frag_pos = try { base.find("#")? } catch { NotFound { .. } => base.len() }
+    let head: view str = base[0u64..frag_pos]
+    let frag: view str = base[frag_pos..base.len()]
+    let out: str = head.to_owned()
+    if !head.contains("?") {
+        out.push("?")
+    } else if !head.ends_with("?") && !head.ends_with("&") {
+        out.push("&")
+    }
+    std.enc.push_percent(mut out, key, std.enc.PercentSet.Component)
+    out.push("=")
+    std.enc.push_percent(mut out, value, std.enc.PercentSet.Component)
+    if frag.len() > 0u64 {
+        out.push(frag)
+    }
+    out
+}
+
+priv fn encode_form_pairs(fields: Vec<(str, str)>) -> str {
+    let out: str = ""
+    for i in 0u64..fields.len() {
+        if i > 0u64 { out.push("&") }
+        let (k, v) = fields[i]
+        std.enc.push_percent(mut out, k, std.enc.PercentSet.Form)
+        out.push("=")
+        std.enc.push_percent(mut out, v, std.enc.PercentSet.Form)
+    }
+    out
+}
+
+priv fn encode_basic_auth_header(username: str, password: str) -> str {
+    let raw = "$username:$password"
+    let encoded = std.enc.base64_str(raw, std.enc.Base64.Standard)
+    "Basic $encoded"
+}
+
+pub fn Request.with_query(move r: Request, key: str, value: str) -> Request {
+    let next_url = append_query_pair(r.url, key, value)
+    Request { url: next_url, ..r }
+}
+
+pub fn Request.with_queries(move r: Request, params: Vec<(str, str)>) -> Request {
+    let next_url = r.url.clone()
+    for i in 0u64..params.len() {
+        let (k, v) = params[i]
+        next_url = append_query_pair(next_url, k, v)
+    }
+    Request { url: next_url, ..r }
+}
+
+pub fn Request.with_form_body(move r: Request, fields: Vec<(str, str)>) -> Request {
+    let encoded = encode_form_pairs(fields)
+    r.with_header("content-type", "application/x-www-form-urlencoded").with_text_body(encoded)
+}
+
+pub fn Request.with_bearer_auth(move r: Request, token: str) -> Request {
+    r.with_header("authorization", "Bearer $token")
+}
+
+pub fn Request.with_basic_auth(move r: Request, username: str, password: str) -> Request {
+    let value = encode_basic_auth_header(username, password)
+    r.with_header("authorization", value)
+}
+
+pub fn Request.with_json_body<T: std.Json>(move r: Request, value: T) -> Request {
+    let encoded = std.json.encode(value)
+    r.with_header("content-type", "application/json").with_text_body(encoded)
+}
+
+pub fn Request.with_proxy(move r: Request, proxy_url: str) -> Request {
+    Request { proxy_url: .Some(proxy_url.clone()), ..r }
+}
+
+pub fn Request.with_session_id(move r: Request, session_id: str) -> Request {
+    Request { session_id: .Some(session_id.clone()), ..r }
+}
+
+pub fn Request.with_timeout_ms(move r: Request, timeout_ms: u64) -> Request {
+    Request { timeout_ms, ..r }
+}
+
+pub fn Request.with_follow_redirects(move r: Request, follow_redirects: bool) -> Request {
+    Request { follow_redirects, ..r }
+}
+
+pub fn Request.with_force_http1(move r: Request, force_http1: bool) -> Request {
+    Request { force_http1, ..r }
+}
+
+pub fn Request.with_disable_http3(move r: Request, disable_http3: bool) -> Request {
+    Request { disable_http3, ..r }
+}
+
+pub fn Request.with_insecure_skip_verify(move r: Request, insecure_skip_verify: bool) -> Request {
+    Request { insecure_skip_verify, ..r }
+}
+
+pub fn Request.with_response_as_bytes(move r: Request, response_as_bytes: bool) -> Request {
+    Request { response_as_bytes, ..r }
+}
+
+pub fn Request.with_without_cookie_jar(move r: Request, without_cookie_jar: bool) -> Request {
+    Request { without_cookie_jar, ..r }
+}
+
+pub fn Request.with_custom_tls(move r: Request, move custom_tls: CustomTls) -> Request {
+    Request { custom_tls: .Some(move custom_tls), ..r }
+}
+
+pub fn Request.with_transport_options(move r: Request, move transport_options: TransportOptions) -> Request {
+    Request { transport_options: .Some(move transport_options), ..r }
+}
+
+pub struct Response {
+    pub status: u16
+    pub target: str = ""
+    pub protocol: str = ""
+    pub headers: Map<str, Vec<str>> = Map.new()
+    pub cookies: Map<str, str> = Map.new()
+    pub session_id: Option<str> = .None
+    pub body: Body = .Text("")
+}
+
+pub fn Response.duplicate(r: Response) -> Response {
+    let headers: Map<str, Vec<str>> = Map.new()
+    r.headers.for_each { k, vs =>
+        let copied: Vec<str> = [v.clone() for v in vs]
+        headers.insert(k.clone(), move copied)
+    }
+    let cookies: Map<str, str> = Map.new()
+    r.cookies.for_each { k, v =>
+        cookies.insert(k.clone(), v.clone())
+    }
+    let sid: Option<str> = match r.session_id {
+        .Some(s) => .Some(s.clone())
+        .None => .None
+    }
+    Response {
+        status: r.status,
+        target: r.target.clone(),
+        protocol: r.protocol.clone(),
+        headers,
+        cookies,
+        session_id: sid,
+        body: r.body.clone(),
+    }
+}
+
+pub fn Response.is_success(r: Response) -> bool {
+    r.status >= 200u16 && r.status < 300u16
+}
+
+/// Returns the response body as owned UTF-8 text. Validates UTF-8 when stored as `Body.Bytes`.
+pub fn Response.text(r: Response) -> str fails { Error } {
+    match r.body {
+        .Text(s) => s.clone()
+        .Bytes(bs) => {
+            try { std.text.from_utf8_slice(bs.view_of())? } catch {
+                std.Malformed { at } => fail Error.malformed("response body is not valid UTF-8 at byte $at")
+            }
+        }
+    }
+}
+
+/// Returns the response body as owned raw bytes.
+pub fn Response.bytes(r: Response) -> Vec<u8> {
+    match r.body {
+        .Text(s) => std.bytes.of_str(s)
+        .Bytes(bs) => bs.clone()
+    }
+}
+
+/// Borrows the response body when it is stored as `Body.Text`.
+pub fn Response.as_text(r: Response) -> Option<view str> {
+    match r.body {
+        .Text(s) => .Some(s)
+        .Bytes(_) => .None
+    }
+}
+
+/// Borrows the raw response body bytes without cloning.
+pub fn Response.as_bytes(r: Response) -> [u8] {
+    match r.body {
+        .Text(s) => s
+        .Bytes(bs) => bs.view_of()
+    }
+}
+
+/// Decodes the response body as JSON.
+pub fn Response.json<T: std.Json>(r: Response) -> T fails { Error } {
+    let txt = r.text()?
+    try { std.json.decode<T>(txt)? } catch {
+        std.json.Bad { at, .. } => fail Error.json("failed to decode response JSON at byte $at")
+    }
+}
+
+/// ASCII case-insensitive lookup returning the first value of header `name`.
+pub fn Response.header(r: Response, name: str) -> Option<view str> {
+    let .Some(vals) = r.header_values(name) else { return .None }
+    vals.get_view(0u64)
+}
+
+/// ASCII case-insensitive lookup returning all values of header `name`.
+pub fn Response.header_values(r: Response, name: str) -> Option<view Vec<str>> {
+    if r.headers.get_view(name) is .Some(vals) {
+        return .Some(vals)
+    }
+    let keys = r.headers.keys_view()
+    for i in 0u64..keys.len() {
+        let k = keys[i]
+        if std.text.eq_ignore_ascii_case(k, name) {
+            return r.headers.get_view(k)
+        }
+    }
+    .None
+}
+
+// --- Wire DTOs matching bogdanfinn/tls-client v1.18.1 cffi_src/types.go ---
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WireRequestInput {
+    request_method: str
+    request_url: str
+    tls_client_identifier: str
+    headers: Map<str, str>
+    header_order: Vec<str>
+    request_cookies: Vec<Cookie>
+    timeout_milliseconds: i64
+    catch_panics: bool
+    follow_redirects: bool
+    force_http1: bool
+    disable_http3: bool
+    insecure_skip_verify: bool
+    is_byte_request: bool
+    is_byte_response: bool
+    without_cookie_jar: bool
+    with_random_tls_extension_order: bool = false
+    @std.Json(omit_empty: true) request_body: Option<str> = .None
+    @std.Json(omit_empty: true) proxy_url: Option<str> = .None
+    @std.Json(omit_empty: true) session_id: Option<str> = .None
+    @std.Json(omit_empty: true) server_name_overwrite: Option<str> = .None
+    @std.Json(omit_empty: true) request_host_override: Option<str> = .None
+    @std.Json(omit_empty: true) local_address: Option<str> = .None
+    @std.Json(omit_empty: true) custom_tls_client: Option<CustomTls> = .None
+    @std.Json(omit_empty: true) transport_options: Option<TransportOptions> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WireResponse {
+    id: str
+    status: i64
+    body: str
+    target: Option<str> = .None
+    used_protocol: Option<str> = .None
+    session_id: Option<str> = .None
+    headers: Option<Map<str, Vec<str>>> = .None
+    cookies: Option<Map<str, str>> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WireDestroySessionInput {
+    session_id: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WireDestroyOutput {
+    id: str
+    success: bool
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WireGetCookiesInput {
+    session_id: str
+    url: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WireAddCookiesInput {
+    session_id: str
+    url: str
+    cookies: Vec<Cookie>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WireCookiesOutput {
+    id: str
+    cookies: Option<Vec<Cookie>> = .None
+    status: Option<i64> = .None
+    body: Option<str> = .None
+}
+
+priv fn clone_headers_map(src: Map<str, str>) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    src.for_each { k, v => out.insert(k.clone(), v.clone()) }
+    out
+}
+
+priv fn clone_str_vec(src: Vec<str>) -> Vec<str> {
+    [s.clone() for s in src]
+}
+
+priv fn clone_cookies_vec(src: Vec<Cookie>) -> Vec<Cookie> {
+    [c.clone() for c in src]
+}
+
+priv fn clone_opt_str(src: Option<str>) -> Option<str> {
+    match src {
+        .Some(s) => .Some(s.clone())
+        .None => .None
+    }
+}
+
+pub fn encode_request_json(req: Request) -> str fails { Error } {
+    if req.url.is_empty() {
+        fail Error.invalid_config("request URL must not be empty")
+    }
+    if req.timeout_ms == 0u64 {
+        fail Error.invalid_config("timeout_ms must be greater than zero")
+    }
+    if req.timeout_ms > std.i64.MAX.to_u64() {
+        fail Error.invalid_config("timeout_ms exceeds i64::MAX")
+    }
+    let (is_byte_request, request_body): (bool, Option<str>) = match req.body {
+        .None => (false, .None)
+        .Some(.Text(s)) => (false, .Some(s.clone()))
+        .Some(.Bytes(bs)) => (true, .Some(std.enc.base64_str(bs.view_of(), std.enc.Base64.Standard)))
+    }
+    let wire = WireRequestInput {
+        request_method: req.method.as_str(),
+        request_url: req.url.clone(),
+        tls_client_identifier: req.profile.identifier(),
+        headers: clone_headers_map(req.headers),
+        header_order: clone_str_vec(req.header_order),
+        request_cookies: clone_cookies_vec(req.cookies),
+        timeout_milliseconds: req.timeout_ms.to_i64(),
+        catch_panics: req.catch_panics,
+        follow_redirects: req.follow_redirects,
+        force_http1: req.force_http1,
+        disable_http3: req.disable_http3,
+        insecure_skip_verify: req.insecure_skip_verify,
+        is_byte_request,
+        is_byte_response: req.response_as_bytes,
+        without_cookie_jar: req.without_cookie_jar,
+        with_random_tls_extension_order: req.random_tls_extension_order,
+        request_body,
+        proxy_url: clone_opt_str(req.proxy_url),
+        session_id: clone_opt_str(req.session_id),
+        server_name_overwrite: clone_opt_str(req.server_name_overwrite),
+        request_host_override: clone_opt_str(req.host_override),
+        local_address: clone_opt_str(req.local_address),
+        custom_tls_client: req.custom_tls.clone(),
+        transport_options: req.transport_options.clone(),
+    }
+    std.json.encode(wire)
+}
+
+/// Decodes `data:<mime>;base64,<payload>` emitted by `tls-client` when `isByteResponse` is true,
+/// or a plain standard base64 string.
+priv fn decode_byte_response(raw: str) -> Vec<u8> fails { Error } {
+    let payload: view str = if raw.starts_with("data:") {
+        let marker = ";base64,"
+        let pos = try { raw.find(marker)? } catch {
+            NotFound { .. } => fail Error.malformed("byte response data URI is missing ';base64,'")
+        }
+        raw[pos + marker.len()..raw.len()]
+    } else {
+        raw[0u64..raw.len()]
+    }
+    try { std.enc.base64_decode_vec(payload, std.enc.Base64.Standard)? } catch {
+        std.Malformed { at } => fail Error.malformed("invalid base64 in byte response at byte $at")
+    }
+}
+
+pub fn decode_response_json(raw: str, expect_bytes: bool, proxy_url: Option<str>) -> Response fails { Error } {
+    let wire: WireResponse = try { std.json.decode<WireResponse>(raw)? } catch {
+        std.json.Bad { at, .. } => fail Error.json("failed to decode tls-client response at byte $at")
+    }
+    if wire.status == 0i64 {
+        fail transport_error_from_wire(wire.body, proxy_url)
+    }
+    if wire.status < 0i64 || wire.status > 65535i64 {
+        fail Error.malformed("invalid HTTP status code ${wire.status}")
+    }
+    let body: Body = if expect_bytes {
+        .Bytes(decode_byte_response(wire.body)?)
+    } else {
+        .Text(wire.body)
+    }
+    let sid: Option<str> = match wire.session_id {
+        .Some(s) => if s.is_empty() { .None } else { .Some(s) }
+        .None => .None
+    }
+    Response {
+        status: wire.status.to_u16(),
+        target: wire.target ?? "",
+        protocol: wire.used_protocol ?? "",
+        headers: wire.headers ?? Map.new(),
+        cookies: wire.cookies ?? Map.new(),
+        session_id: sid,
+        body,
+    }
+}
+
+pub fn encode_destroy_session_json(session_id: str) -> str {
+    std.json.encode(WireDestroySessionInput { session_id: session_id.clone() })
+}
+
+pub fn decode_destroy_output(raw: str) -> bool fails { Error } {
+    let wire: WireDestroyOutput = try { std.json.decode<WireDestroyOutput>(raw)? } catch {
+        std.json.Bad { at, .. } => fail Error.json("failed to decode destroy response at byte $at")
+    }
+    wire.success
+}
+
+pub fn encode_get_cookies_json(session_id: str, url: str) -> str {
+    std.json.encode(WireGetCookiesInput { session_id: session_id.clone(), url: url.clone() })
+}
+
+pub fn encode_add_cookies_json(session_id: str, url: str, cookies: Vec<Cookie>) -> str {
+    std.json.encode(WireAddCookiesInput { session_id: session_id.clone(), url: url.clone(), cookies: cookies.clone() })
+}
+
+pub fn decode_cookies_output(raw: str) -> Vec<Cookie> fails { Error } {
+    let wire: WireCookiesOutput = try { std.json.decode<WireCookiesOutput>(raw)? } catch {
+        std.json.Bad { at, .. } => fail Error.json("failed to decode cookies response at byte $at")
+    }
+    if wire.status is .Some(0i64) {
+        fail transport_error_from_wire(wire.body ?? "session cookie operation failed", .None)
+    }
+    wire.cookies ?? []
+}

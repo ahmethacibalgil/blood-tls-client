@@ -1,0 +1,9 @@
+.blood/
+native/libtls-client.dylib
+native/libtls-client.so
+native/libtls-client.dll
+native/*.h
+*.o
+*.a
+.DS_Store
+examples/fingerprint/fingerprint

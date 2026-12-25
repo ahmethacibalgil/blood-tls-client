@@ -1,0 +1,9 @@
+Package {
+    name: "json_api"
+    entry: "json_api.main"
+    caps: [.Random, .Stdio]
+    deps: [
+        Dep { name: "tls_client", caps: [.Random] }
+        Dep { name: "tls_client.native", allow_ffi: true, caps: [.Random] }
+    ]
+}

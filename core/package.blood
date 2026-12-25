@@ -1,0 +1,17 @@
+/// Pure-Blood browser TLS/HTTP2/HTTP3 impersonation types, profiles, codecs, linear Session, and mockable Transport (zero FFI).
+///
+/// Declares zero FFI and no dependencies beyond `std`, keeping test verdict caching enabled and
+/// allowing downstream libraries to test against `Transport.Fixed` without `allow_ffi: true`.
+/// For live network requests backed by `bogdanfinn/tls-client` v1.18.1, add `tls_client.native`
+/// (`native/`).
+Package {
+    name: "tls_client"
+    version: "0.1.0"
+    src: "."
+    caps: [.Random]
+    test_caps: [.Random]
+    batches: [
+        Batch { name: "tls_client", include: ["core/*.blood"], exclude: ["core/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["core/*_tests.blood"] }
+    ]
+}

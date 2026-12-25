@@ -1,0 +1,265 @@
+/// Pure offline unit tests for `tls_client` wire codecs, ID scanner, redaction, and mock layer.
+namespace tls_client
+
+@derive(std.Eq, std.Show, std.Json, Copy)
+priv struct EchoSample {
+    ok: bool
+    count: u64
+}
+
+test "profile identifiers match bogdanfinn/tls-client v1.18.1" {
+    assert Profile.default().identifier() == "chrome_133"
+    assert Profile.Chrome150.identifier() == "chrome_150"
+    assert Profile.Chrome154.identifier() == "chrome_154"
+    assert Profile.Brave146.identifier() == "brave_146"
+    assert Profile.Firefox135.identifier() == "firefox_135"
+    assert Profile.Firefox148.identifier() == "firefox_148"
+    assert Profile.Safari27_2.identifier() == "safari_27_2"
+    assert Profile.SafariIos26_0.identifier() == "safari_ios_26_0"
+    assert Profile.OkHttp4Android13.identifier() == "okhttp4_android_13"
+    assert Profile.Custom("custom_profile").identifier() == "custom_profile"
+}
+
+test "encode_request_json handles text body, binary base64 body, and omit_empty" {
+    let text_req = Request.new(.Post, "https://example.com/api")
+        .with_profile(.Firefox135)
+        .with_header("x-test", "1")
+        .with_header_order(["x-test"])
+        .with_text_body("hello")
+        .with_timeout_ms(5000u64)
+    let text_json = encode_request_json(text_req)?
+    assert text_json.contains("\"requestMethod\":\"POST\"")
+    assert text_json.contains("\"tlsClientIdentifier\":\"firefox_135\"")
+    assert text_json.contains("\"isByteRequest\":false")
+    assert text_json.contains("\"requestBody\":\"hello\"")
+    assert text_json.contains("\"timeoutMilliseconds\":5000")
+    assert !text_json.contains("\"proxyUrl\"")
+    assert !text_json.contains("\"sessionId\"")
+    assert !text_json.contains("\"customTlsClient\"")
+
+    let bin: Vec<u8> = [0x00u8, 0xFFu8, 0x80u8, 0x41u8]
+    let bin_req = Request.new(.Put, "https://example.com/upload")
+        .with_bytes_body(move bin)
+        .with_response_as_bytes(true)
+    let bin_json = encode_request_json(bin_req)?
+    assert bin_json.contains("\"isByteRequest\":true")
+    assert bin_json.contains("\"isByteResponse\":true")
+    assert bin_json.contains("\"requestBody\":\"AP+AQQ==\"")
+
+    let empty_url = Request.new(.Get, "")
+    let refused = try { let _ = encode_request_json(empty_url)?; false } catch {
+        Error { kind, .. } => kind == Error.Kind.InvalidConfig
+    }
+    assert refused
+
+    let zero_timeout = Request.new(.Get, "https://example.com").with_timeout_ms(0u64)
+    let refused_to = try { let _ = encode_request_json(zero_timeout)?; false } catch {
+        Error { kind, .. } => kind == Error.Kind.InvalidConfig
+    }
+    assert refused_to
+}
+
+test "decode_response_json handles normal responses, Go null error payloads, and binary data URIs" {
+    let ok_json = "{\"id\":\"resp-1\",\"status\":200,\"body\":\"{\\\"ok\\\":true,\\\"count\\\":7}\",\"target\":\"https://example.com\",\"usedProtocol\":\"h2\",\"headers\":{\"Content-Type\":[\"application/json\"],\"X-Multi\":[\"a\",\"b\"]},\"cookies\":{\"sid\":\"xyz\"},\"sessionId\":\"sess-1\"}"
+    let resp = decode_response_json(ok_json, false, .None)?
+    assert resp.is_success()
+    assert resp.status == 200u16
+    assert resp.protocol == "h2"
+    assert resp.session_id == .Some("sess-1")
+    assert resp.header("content-type") == .Some("application/json")
+    assert resp.header("X-MULTI") == .Some("a")
+    let parsed: EchoSample = resp.json<EchoSample>()?
+    assert parsed.ok && parsed.count == 7u64
+
+    // Go handleErrorResponse emits status 0 with headers: null and cookies: null.
+    let err_json = "{\"id\":\"err-1\",\"status\":0,\"body\":\"proxy http://alice:s3cr3t@127.0.0.1:8080 failed: Client.Timeout exceeded\",\"headers\":null,\"cookies\":null}"
+    let got_err: Error = try {
+        let _ = decode_response_json(err_json, false, .Some("http://alice:s3cr3t@127.0.0.1:8080"))?
+        Error.ffi("expected failure")
+    } catch {
+        e => e
+    }
+    assert got_err.kind == Error.Kind.Timeout
+    assert !got_err.message.contains("s3cr3t")
+    assert got_err.message.contains("http://***@127.0.0.1:8080")
+
+    // Binary response with non-UTF-8 bytes in data URI format.
+    let bin_json = "{\"id\":\"bin-1\",\"status\":200,\"body\":\"data:application/octet-stream;base64,iVBORw0KGgo=\",\"headers\":null,\"cookies\":null}"
+    let bin_resp = decode_response_json(bin_json, true, .None)?
+    let bs = bin_resp.as_bytes()
+    assert bs.len == 8u64
+    assert bs[0] == 0x89u8 && bs[1] == 0x50u8 && bs[2] == 0x4Eu8 && bs[3] == 0x47u8
+    let bad_utf8 = try { let _ = bin_resp.text()?; false } catch {
+        Error { kind, .. } => kind == Error.Kind.Malformed
+    }
+    assert bad_utf8
+}
+
+test "decode_cookies_output accepts Go nil slice encoded as null" {
+    let empty = decode_cookies_output("{\"id\":\"c-1\",\"cookies\":null}")?
+    assert empty.is_empty()
+
+    let one = decode_cookies_output("{\"id\":\"c-2\",\"cookies\":[{\"name\":\"a\",\"value\":\"1\",\"path\":\"/\",\"domain\":\"example.com\",\"expires\":1700000000,\"maxAge\":60,\"secure\":true,\"httpOnly\":true}]}")?
+    assert one.len() == 1u64
+    assert one[0].name == "a" && one[0].expires == .Some(1700000000i64) && one[0].secure
+
+    let missing_session = try {
+        let _ = decode_cookies_output("{\"id\":\"c-3\",\"status\":0,\"body\":\"no session found\",\"headers\":null,\"cookies\":null}")?
+        false
+    } catch {
+        Error { kind, .. } => kind == Error.Kind.Transport
+    }
+    assert missing_session
+}
+
+test "extract_json_id handles whitespace, nesting, escapes, and malformed fallback without traps" {
+    assert extract_json_id("{\"id\":\"abc-123\",\"status\":200}") == .Some("abc-123")
+    assert extract_json_id(" { \"meta\": { \"id\": \"nested\" }, \"note\": \"a\\\"b\", \"id\" : \"top-1\" } ") == .Some("top-1")
+    assert extract_json_id("{\"arr\":[1,2,{\"id\":\"inner\"}],\"id\":\"outer\"}") == .Some("outer")
+    assert extract_json_id("{\"status\":0,\"body\":\"no id\"}") is .None
+    assert extract_json_id("raw marshal error string") is .None
+    assert extract_json_id("") is .None
+    assert extract_json_id("{\"id\":\"unterminated") is .None
+}
+
+test "redact_proxy_url masks authority credentials only" {
+    assert redact_proxy_url("http://user:pass@127.0.0.1:8080") == "http://***@127.0.0.1:8080"
+    assert redact_proxy_url("socks5://user@proxy.local:1080/path") == "socks5://***@proxy.local:1080/path"
+    assert redact_proxy_url("http://127.0.0.1:8080") == "http://127.0.0.1:8080"
+    assert redact_proxy_url("not-a-url") == "not-a-url"
+}
+
+test "Transport.Fixed mocks requests and Session merges defaults cleanly" {
+    let stub = Response { status: 200u16, protocol: "h2", body: .Text("mocked") }
+    provide { Transport.Fixed(move stub) } {
+        let cfg = SessionConfig.default()
+            .with_profile(.Safari27_2)
+            .with_header("x-default", "yes")
+            .with_header("x-override", "old")
+            .with_proxy("http://127.0.0.1:9000")
+            .with_timeout_ms(1234u64)
+        let s = Session.with_id("fixed-session", move cfg)?
+        defer Session.close_quiet(move s)
+        assert s.id() == "fixed-session"
+
+        let merged = merge_session_request(s, Request.new(.Get, "https://example.com").with_header("x-override", "new"))
+        assert merged.session_id == .Some("fixed-session")
+        assert merged.profile == .Safari27_2
+        assert merged.proxy_url == .Some("http://127.0.0.1:9000")
+        assert merged.timeout_ms == 1234u64
+        assert merged.headers.get_view("x-default") == .Some("yes")
+        assert merged.headers.get_view("x-override") == .Some("new")
+
+        let resp = s.get("https://example.com")?
+        assert resp.text()? == "mocked"
+    }
+}
+
+test "query, form body, auth headers, and CustomTls serialize cleanly" {
+    let q_req = Request.new(.Get, "https://example.com/search#top")
+        .with_query("q", "hello world")
+        .with_queries([("lang", "tr/en"), ("page", "2")])
+    assert q_req.url == "https://example.com/search?q=hello%20world&lang=tr%2Fen&page=2#top"
+
+    let q_existing = Request.new(.Get, "https://example.com/search?a=1")
+        .with_query("b", "2")
+    assert q_existing.url == "https://example.com/search?a=1&b=2"
+
+    let form_req = Request.new(.Post, "https://example.com/login")
+        .with_form_body([("user", "alice smith"), ("note", "a&b=c")])
+    assert form_req.headers.get_view("content-type") == .Some("application/x-www-form-urlencoded")
+    let form_json = encode_request_json(form_req)?
+    assert form_json.contains("\"requestBody\":\"user=alice+smith&note=a%26b%3Dc\"")
+
+    let bearer = Request.new(.Get, "https://example.com").with_bearer_auth("tok_123")
+    assert bearer.headers.get_view("authorization") == .Some("Bearer tok_123")
+
+    let basic = Request.new(.Get, "https://example.com").with_basic_auth("user", "pass")
+    assert basic.headers.get_view("authorization") == .Some("Basic dXNlcjpwYXNz")
+
+    let sess_cfg = SessionConfig.default()
+        .with_bearer_auth("sess_tok")
+        .with_basic_auth("user", "pass")
+    assert sess_cfg.default_headers.get_view("authorization") == .Some("Basic dXNlcjpwYXNz")
+
+    let h2: Map<str, u32> = Map.new()
+    h2.insert("HEADER_TABLE_SIZE", 65536u32)
+    h2.insert("INITIAL_WINDOW_SIZE", 6291456u32)
+    let custom = CustomTls {
+        ja3_string: .Some("771,4865-4866-4867,0-23-65281,29-23-24,0"),
+        h2_settings: .Some(h2),
+        h2_settings_order: .Some(["HEADER_TABLE_SIZE", "INITIAL_WINDOW_SIZE"]),
+        pseudo_header_order: .Some([":method", ":authority", ":scheme", ":path"]),
+        connection_flow: .Some(15663105u32),
+        ech_candidate_payloads: .Some([1u16]),
+    }
+    let custom_req = Request.new(.Get, "https://tls.peet.ws/api/all")
+        .with_profile(.Custom(""))
+        .with_custom_tls(move custom)
+    let custom_json = encode_request_json(custom_req)?
+    assert custom_json.contains("\"ja3String\":\"771,4865-4866-4867,0-23-65281,29-23-24,0\"")
+    assert custom_json.contains("\"h2Settings\":")
+    assert custom_json.contains("\"pseudoHeaderOrder\":[\":method\",\":authority\",\":scheme\",\":path\"]")
+    assert custom_json.contains("\"ECHCandidatePayloads\":[1]")
+    assert !custom_json.contains("\"h3Settings\"")
+}
+
+test "public verb helpers, Request/SessionConfig builders, and Response helpers work end to end" {
+    let hdrs: Map<str, str> = Map.new()
+    hdrs.insert("x-custom", "1")
+    let built = Request.new(.Post, "https://example.com")
+        .with_headers(move hdrs)
+        .with_cookie(Cookie.new("c", "v"))
+        .with_json_body(EchoSample { ok: true, count: 3u64 })
+        .with_proxy("http://127.0.0.1:8080")
+        .with_session_id("sid-1")
+        .with_follow_redirects(false)
+        .with_force_http1(true)
+        .with_disable_http3(true)
+        .with_insecure_skip_verify(true)
+        .with_without_cookie_jar(true)
+        .with_transport_options(TransportOptions { disable_keep_alives: .Some(true) })
+    let built_json = encode_request_json(built)?
+    assert built_json.contains("\"forceHttp1\":true")
+    assert built_json.contains("\"disableHttp3\":true")
+    assert built_json.contains("\"disableKeepAlives\":true")
+    assert built_json.contains("\"sessionId\":\"sid-1\"")
+
+    let bin_body = Body.Bytes([1u8, 2u8])
+    assert bin_body.is_bytes()
+
+    let stub = Response { status: 200u16, protocol: "h2", body: .Text("ok") }
+    assert stub.as_text() == .Some("ok")
+    assert stub.bytes().len() == 2u64
+
+    provide { Transport.Fixed(move stub) } {
+        assert get("https://example.com")?.is_success()
+        assert post("https://example.com", .Text("a"))?.is_success()
+        assert put("https://example.com", .Text("a"))?.is_success()
+        assert patch("https://example.com", .Text("a"))?.is_success()
+        assert delete("https://example.com")?.is_success()
+        assert head("https://example.com")?.is_success()
+        assert options("https://example.com")?.is_success()
+
+        let cfg = SessionConfig.default()
+            .with_header_order(["authorization"])
+            .with_follow_redirects(false)
+            .with_insecure_skip_verify(true)
+            .with_response_as_bytes(false)
+            .with_without_cookie_jar(true)
+        let s = Session.with_id("api-test", move cfg)?
+        let p1 = try s.post("https://example.com", .Text("a"))
+        let p2 = try s.put("https://example.com", .Text("a"))
+        let p3 = try s.patch("https://example.com", .Text("a"))
+        let p4 = try s.delete("https://example.com")
+        let p5 = try s.head("https://example.com")
+        let p6 = try s.options("https://example.com")
+        assert Session.close(move s)?
+        assert p1?.is_success()
+        assert p2?.is_success()
+        assert p3?.is_success()
+        assert p4?.is_success()
+        assert p5?.is_success()
+        assert p6?.is_success()
+    }
+}

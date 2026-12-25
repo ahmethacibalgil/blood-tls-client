@@ -1,0 +1,205 @@
+/// FFI smoke tests (offline) and opt-in live fingerprint/binary/session tests.
+/// Set `BLOOD_TLS_LIVE_TESTS=1` to run tests that hit the public internet.
+namespace tls_client.native
+
+@derive(std.Json)
+priv struct PeetTls {
+    ja3_hash: str
+    ja4: str
+}
+
+@derive(std.Json)
+priv struct PeetHttp2 {
+    akamai_fingerprint_hash: str
+}
+
+@derive(std.Json)
+priv struct PeetResponse {
+    http_version: str
+    tls: PeetTls
+    http2: PeetHttp2
+}
+
+priv fn live_enabled() -> bool needs { std.sys.Env } {
+    match std.sys.Env.var("BLOOD_TLS_LIVE_TESTS") {
+        .Some(v) => v == "1" || v == "true"
+        .None => false
+    }
+}
+
+test "native FFI destroyAll, destroySession, and repeated invalid-URL error free cleanly" {
+    provide { Sys, Live } {
+        assert tls_client.destroy_all()?
+        assert tls_client.Transport.destroy_session("nonexistent-session")?
+
+        for _i in 0u64..25u64 {
+            let bad = tls_client.Request.new(.Get, "http://127.0.0.1:1/unreachable")
+                .with_timeout_ms(200u64)
+            let failed = try {
+                let _ = tls_client.send(bad)?
+                false
+            } catch {
+                tls_client.Error { kind, .. } => kind == tls_client.Error.Kind.Transport || kind == tls_client.Error.Kind.Timeout
+            }
+            assert failed
+        }
+        assert tls_client.destroy_all()?
+    }
+}
+
+test "live browser profiles produce distinct JA3, JA4, and HTTP/2 fingerprints" {
+    provide { std.sys.Host, Sys, Live } {
+        if !live_enabled() { return }
+
+        let chrome = tls_client.send(tls_client.Request.new(.Get, "https://tls.peet.ws/api/all").with_profile(.Chrome133))?
+        assert chrome.is_success()
+        let c_fp = chrome.json<PeetResponse>()?
+
+        let firefox = tls_client.send(tls_client.Request.new(.Get, "https://tls.peet.ws/api/all").with_profile(.Firefox135))?
+        assert firefox.is_success()
+        let f_fp = firefox.json<PeetResponse>()?
+
+        let safari = tls_client.send(tls_client.Request.new(.Get, "https://tls.peet.ws/api/all").with_profile(.Safari27_2))?
+        assert safari.is_success()
+        let s_fp = safari.json<PeetResponse>()?
+
+        assert c_fp.http_version == "h2"
+        assert f_fp.http_version == "h2"
+        assert s_fp.http_version == "h2"
+
+        assert c_fp.tls.ja4 != f_fp.tls.ja4
+        assert c_fp.tls.ja4 != s_fp.tls.ja4
+        assert f_fp.tls.ja4 != s_fp.tls.ja4
+
+        assert c_fp.http2.akamai_fingerprint_hash != f_fp.http2.akamai_fingerprint_hash
+        assert c_fp.http2.akamai_fingerprint_hash != s_fp.http2.akamai_fingerprint_hash
+
+        std.sys.Stdio.eprintln("chrome_133  ja3=${c_fp.tls.ja3_hash} ja4=${c_fp.tls.ja4} h2=${c_fp.http2.akamai_fingerprint_hash}")
+        std.sys.Stdio.eprintln("firefox_135 ja3=${f_fp.tls.ja3_hash} ja4=${f_fp.tls.ja4} h2=${f_fp.http2.akamai_fingerprint_hash}")
+        std.sys.Stdio.eprintln("safari_27_2 ja3=${s_fp.tls.ja3_hash} ja4=${s_fp.tls.ja4} h2=${s_fp.http2.akamai_fingerprint_hash}")
+    }
+}
+
+test "live binary GET and POST round-trip raw non-UTF-8 bytes" {
+    provide { std.sys.Host, Sys, Live } {
+        if !live_enabled() { return }
+
+        let png_req = tls_client.Request.new(.Get, "https://httpbin.org/image/png")
+            .with_profile(.Chrome133)
+            .with_response_as_bytes(true)
+        let png = tls_client.send(png_req)?
+        assert png.is_success()
+        let bytes = png.as_bytes()
+        assert bytes.len > 100u64
+        assert bytes[0] == 0x89u8 && bytes[1] == 0x50u8 && bytes[2] == 0x4Eu8 && bytes[3] == 0x47u8
+        let rejected = try { let _ = png.text()?; false } catch {
+            tls_client.Error { kind, .. } => kind == tls_client.Error.Kind.Malformed
+        }
+        assert rejected
+
+        let payload: Vec<u8> = [0x00u8, 0xFFu8, 0x80u8, 0x42u8]
+        let post_req = tls_client.Request.new(.Post, "https://httpbin.org/post")
+            .with_profile(.Chrome133)
+            .with_header("content-type", "application/octet-stream")
+            .with_bytes_body(move payload)
+        let posted = tls_client.send(post_req)?
+        assert posted.is_success()
+        let body_text = posted.text()?
+        assert body_text.contains("data:application/octet-stream;base64,AP+AQg==")
+    }
+}
+
+test "live Session cookie jar persists cookies across requests and closes cleanly" {
+    provide { std.sys.Host, Sys, Live } {
+        if !live_enabled() { return }
+
+        let s = tls_client.Session.new(tls_client.SessionConfig.default().with_profile(.Chrome133))?
+        defer tls_client.Session.close_quiet(move s)
+
+        // Ensure the session exists in libtls-client before mutating its cookie jar.
+        let init = s.get("https://httpbin.org/cookies")?
+        assert init.is_success()
+
+        let added = s.add_cookies("https://httpbin.org", [tls_client.Cookie.new("blood_session", "alive")])?
+        assert added.len() >= 1u64
+
+        let jar = s.cookies("https://httpbin.org")?
+        let found: bool = {
+            let hit = false
+            for c in jar {
+                if c.name == "blood_session" && c.value == "alive" {
+                    hit = true
+                }
+            }
+            hit
+        }
+        assert found
+
+        let resp = s.get("https://httpbin.org/cookies")?
+        assert resp.is_success()
+        assert resp.text()?.contains("\"blood_session\": \"alive\"")
+    }
+}
+
+test "live query, form body, and bearer auth round-trip cleanly" {
+    provide { std.sys.Host, Sys, Live } {
+        if !live_enabled() { return }
+
+        let req = tls_client.Request.new(.Post, "https://httpbin.org/post")
+            .with_profile(.Chrome133)
+            .with_query("q", "blood tls")
+            .with_bearer_auth("demo-token")
+            .with_form_body([("lang", "blood"), ("msg", "hello world")])
+        let resp = tls_client.send(req)?
+        assert resp.is_success()
+        let txt = resp.text()?
+        assert txt.contains("q=blood%20tls")
+        assert txt.contains("Bearer demo-token")
+        assert txt.contains("\"lang\": \"blood\"")
+        assert txt.contains("\"msg\": \"hello world\"")
+    }
+}
+
+test "live CustomTls JA3 and H2 settings connect cleanly" {
+    provide { std.sys.Host, Sys, Live } {
+        if !live_enabled() { return }
+
+        let h2: Map<str, u32> = Map.new()
+        h2.insert("HEADER_TABLE_SIZE", 65536u32)
+        h2.insert("MAX_CONCURRENT_STREAMS", 1000u32)
+        h2.insert("INITIAL_WINDOW_SIZE", 6291456u32)
+        h2.insert("MAX_HEADER_LIST_SIZE", 262144u32)
+
+        let custom = tls_client.CustomTls {
+            ja3_string: .Some("771,2570-4865-4866-4867-49195-49199-49196-49200-52393-52392-49171-49172-156-157-47-53,2570-0-23-65281-10-11-35-16-5-13-18-51-45-43-27-17513-2570-21,2570-29-23-24,0"),
+            h2_settings: .Some(h2),
+            h2_settings_order: .Some(["HEADER_TABLE_SIZE", "MAX_CONCURRENT_STREAMS", "INITIAL_WINDOW_SIZE", "MAX_HEADER_LIST_SIZE"]),
+            supported_signature_algorithms: .Some([
+                "ECDSAWithP256AndSHA256",
+                "PSSWithSHA256",
+                "PKCS1WithSHA256",
+                "ECDSAWithP384AndSHA384",
+                "PSSWithSHA384",
+                "PKCS1WithSHA384",
+                "PSSWithSHA512",
+                "PKCS1WithSHA512",
+            ]),
+            supported_versions: .Some(["GREASE", "1.3", "1.2"]),
+            key_share_curves: .Some(["GREASE", "X25519"]),
+            cert_compression_algos: .Some(["brotli"]),
+            alpn_protocols: .Some(["h2", "http/1.1"]),
+            alps_protocols: .Some(["h2"]),
+            pseudo_header_order: .Some([":method", ":authority", ":scheme", ":path"]),
+            connection_flow: .Some(15663105u32),
+        }
+        let base_req = tls_client.Request.new(.Get, "https://tls.peet.ws/api/all")
+            .with_profile(.Custom(""))
+            .with_custom_tls(move custom)
+        let req = tls_client.Request { random_tls_extension_order: false, ..base_req }
+        let resp = tls_client.send(req)?
+        assert resp.is_success()
+        let fp = resp.json<PeetResponse>()?
+        assert fp.http_version == "h2"
+        assert !fp.tls.ja3_hash.is_empty()
+    }
+}

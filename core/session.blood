@@ -1,0 +1,202 @@
+/// Stateful HTTP session with compiler-enforced cleanup via `linear struct`.
+namespace tls_client
+
+/// Long-lived defaults applied to every request sent through a `Session`.
+/// Per-request fields on `Request` override these defaults when set.
+pub struct SessionConfig {
+    pub profile: Profile = .Chrome133
+    pub default_headers: Map<str, str> = Map.new()
+    pub header_order: Vec<str> = []
+    pub proxy_url: Option<str> = .None
+    pub timeout_ms: u64 = DEFAULT_TIMEOUT_MS
+    pub follow_redirects: bool = true
+    pub force_http1: bool = false
+    pub disable_http3: bool = false
+    pub insecure_skip_verify: bool = false
+    pub random_tls_extension_order: bool = true
+    pub response_as_bytes: bool = false
+    pub without_cookie_jar: bool = false
+    pub catch_panics: bool = true
+}
+
+pub fn SessionConfig.default() -> SessionConfig {
+    SessionConfig {}
+}
+
+pub fn SessionConfig.with_profile(move c: SessionConfig, profile: Profile) -> SessionConfig {
+    SessionConfig { profile: profile.clone(), ..c }
+}
+
+pub fn SessionConfig.with_header(move c: SessionConfig, name: str, value: str) -> SessionConfig {
+    let h = c.default_headers
+    h.insert(name.clone(), value.clone())
+    SessionConfig { default_headers: h, ..c }
+}
+
+pub fn SessionConfig.with_bearer_auth(move c: SessionConfig, token: str) -> SessionConfig {
+    c.with_header("authorization", "Bearer $token")
+}
+
+pub fn SessionConfig.with_basic_auth(move c: SessionConfig, username: str, password: str) -> SessionConfig {
+    let value = encode_basic_auth_header(username, password)
+    c.with_header("authorization", value)
+}
+
+pub fn SessionConfig.with_header_order(move c: SessionConfig, move header_order: Vec<str>) -> SessionConfig {
+    SessionConfig { header_order, ..c }
+}
+
+pub fn SessionConfig.with_proxy(move c: SessionConfig, proxy_url: str) -> SessionConfig {
+    SessionConfig { proxy_url: .Some(proxy_url.clone()), ..c }
+}
+
+pub fn SessionConfig.with_timeout_ms(move c: SessionConfig, timeout_ms: u64) -> SessionConfig {
+    SessionConfig { timeout_ms, ..c }
+}
+
+pub fn SessionConfig.with_follow_redirects(move c: SessionConfig, follow_redirects: bool) -> SessionConfig {
+    SessionConfig { follow_redirects, ..c }
+}
+
+pub fn SessionConfig.with_insecure_skip_verify(move c: SessionConfig, insecure_skip_verify: bool) -> SessionConfig {
+    SessionConfig { insecure_skip_verify, ..c }
+}
+
+pub fn SessionConfig.with_response_as_bytes(move c: SessionConfig, response_as_bytes: bool) -> SessionConfig {
+    SessionConfig { response_as_bytes, ..c }
+}
+
+pub fn SessionConfig.with_without_cookie_jar(move c: SessionConfig, without_cookie_jar: bool) -> SessionConfig {
+    SessionConfig { without_cookie_jar, ..c }
+}
+
+/// Persistent session backed by `libtls-client`'s session table and cookie jar.
+/// Because `Session` is `linear`, every instance must be consumed by `close` or `close_quiet`
+/// (for example via `defer Session.close_quiet(move s)`).
+pub linear struct Session {
+    priv id: str
+    priv config: SessionConfig
+}
+
+/// Creates a session with a fresh RFC 9562 UUIDv4 identifier.
+pub fn Session.new(move config: SessionConfig) -> Session needs { std.sys.Random } fails { Error } {
+    let uuid = try { std.Uuid.v4()? } catch {
+        std.os.Errno { code } => fail Error.ffi("failed to generate session UUID (errno $code)")
+    }
+    Session { id: uuid.text(), config }
+}
+
+/// Creates a session with a caller-supplied non-empty identifier (useful in deterministic tests).
+pub fn Session.with_id(id: str, move config: SessionConfig) -> Session fails { Error } {
+    if id.is_empty() {
+        fail Error.invalid_config("session id must not be empty")
+    }
+    Session { id: id.clone(), config }
+}
+
+pub fn Session.id(s: Session) -> view str {
+    s.id
+}
+
+priv fn merge_session_request(s: Session, move req: Request) -> Request {
+    let headers: Map<str, str> = clone_headers_map(s.config.default_headers)
+    req.headers.for_each { k, v =>
+        headers.insert(k.clone(), v.clone())
+    }
+    let header_order: Vec<str> = if req.header_order.is_empty() {
+        clone_str_vec(s.config.header_order)
+    } else {
+        req.header_order
+    }
+    let proxy_url: Option<str> = match req.proxy_url {
+        .Some(p) => .Some(p)
+        .None => clone_opt_str(s.config.proxy_url)
+    }
+    let timeout_ms: u64 = if req.timeout_ms == DEFAULT_TIMEOUT_MS {
+        s.config.timeout_ms
+    } else {
+        req.timeout_ms
+    }
+    let profile: Profile = if req.profile == Profile.default() {
+        s.config.profile
+    } else {
+        req.profile
+    }
+    Request {
+        method: req.method,
+        url: req.url,
+        profile,
+        headers,
+        header_order,
+        cookies: req.cookies,
+        body: req.body,
+        proxy_url,
+        session_id: .Some(s.id.clone()),
+        timeout_ms,
+        follow_redirects: req.follow_redirects && s.config.follow_redirects,
+        force_http1: req.force_http1 || s.config.force_http1,
+        disable_http3: req.disable_http3 || s.config.disable_http3,
+        insecure_skip_verify: req.insecure_skip_verify || s.config.insecure_skip_verify,
+        random_tls_extension_order: req.random_tls_extension_order && s.config.random_tls_extension_order,
+        response_as_bytes: req.response_as_bytes || s.config.response_as_bytes,
+        without_cookie_jar: req.without_cookie_jar || s.config.without_cookie_jar,
+        catch_panics: req.catch_panics && s.config.catch_panics,
+        server_name_overwrite: req.server_name_overwrite,
+        host_override: req.host_override,
+        local_address: req.local_address,
+        custom_tls: req.custom_tls,
+        transport_options: req.transport_options,
+    }
+}
+
+pub fn Session.send(s: Session, move req: Request) -> Response needs { Transport } fails { Error } {
+    Transport.send(merge_session_request(s, move req))?
+}
+
+pub fn Session.get(s: Session, url: str) -> Response needs { Transport } fails { Error } {
+    s.send(Request.new(.Get, url))?
+}
+
+pub fn Session.post(s: Session, url: str, move body: Body) -> Response needs { Transport } fails { Error } {
+    s.send(Request.new(.Post, url).with_body(move body))?
+}
+
+pub fn Session.put(s: Session, url: str, move body: Body) -> Response needs { Transport } fails { Error } {
+    s.send(Request.new(.Put, url).with_body(move body))?
+}
+
+pub fn Session.patch(s: Session, url: str, move body: Body) -> Response needs { Transport } fails { Error } {
+    s.send(Request.new(.Patch, url).with_body(move body))?
+}
+
+pub fn Session.delete(s: Session, url: str) -> Response needs { Transport } fails { Error } {
+    s.send(Request.new(.Delete, url))?
+}
+
+pub fn Session.head(s: Session, url: str) -> Response needs { Transport } fails { Error } {
+    s.send(Request.new(.Head, url))?
+}
+
+pub fn Session.options(s: Session, url: str) -> Response needs { Transport } fails { Error } {
+    s.send(Request.new(.Options, url))?
+}
+
+pub fn Session.cookies(s: Session, url: str) -> Vec<Cookie> needs { Transport } fails { Error } {
+    Transport.get_cookies(s.id, url)?
+}
+
+pub fn Session.add_cookies(s: Session, url: str, move cookies: Vec<Cookie>) -> Vec<Cookie> needs { Transport } fails { Error } {
+    Transport.add_cookies(s.id, url, cookies)?
+}
+
+/// Consumes `s` and releases its underlying session entry in `libtls-client`.
+pub fn Session.close(move s: Session) -> bool needs { Transport } fails { Error } {
+    let Session { id, .. } = move s
+    Transport.destroy_session(id)?
+}
+
+/// Consumes `s` in `defer` / `errdefer` cleanup, discarding secondary destroy errors.
+pub fn Session.close_quiet(move s: Session) needs { Transport } {
+    let Session { id, .. } = move s
+    let _ = Transport.destroy_session(id) ?? false
+}

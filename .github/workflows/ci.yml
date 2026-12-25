@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+env:
+  BLOOD_VERSION: "0.0.23"
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            blood_host: macos-arm64
+          - os: ubuntu-24.04
+            blood_host: linux-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          set -eu
+          archive="blood-${BLOOD_VERSION}-${{ matrix.blood_host }}.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+          mkdir -p "$HOME/.local/blood"
+          tmp="$(mktemp -d)"
+          curl -fsSL "$base/$archive" -o "$tmp/$archive"
+          curl -fsSL "$base/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
+          (
+            cd "$tmp"
+            grep "  $archive$" SHA256SUMS.txt > archive.sha256
+            if command -v sha256sum >/dev/null; then sha256sum -c archive.sha256
+            else shasum -a 256 -c archive.sha256; fi
+          )
+          tar -xzf "$tmp/$archive" -C "$HOME/.local/blood"
+          rm -rf "$tmp"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+          "$HOME/.local/blood/blood" --version
+
+      - name: Fetch libtls-client
+        run: |
+          set -eu
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            ./native/fetch_or_build.sh --install
+          else
+            ./native/fetch_or_build.sh
+            sudo install -m 0755 native/libtls-client.so /usr/local/lib/libtls-client.so
+            sudo ldconfig
+          fi
+
+      - name: Check, lint, test, and build examples
+        run: |
+          set -eu
+          blood check
+          blood lint
+          blood test core/wire_tests.blood
+          blood test
+          blood build fingerprint.main -o /tmp/blood-tls-fingerprint
+          blood build session.main -o /tmp/blood-tls-session
+          blood build json_api.main -o /tmp/blood-tls-json-api
+          blood build custom_ja3.main -o /tmp/blood-tls-custom-ja3
+          blood build binary_download.main -o /tmp/blood-tls-binary-download
+          rm -f /tmp/blood-tls-fingerprint /tmp/blood-tls-session /tmp/blood-tls-json-api /tmp/blood-tls-custom-ja3 /tmp/blood-tls-binary-download

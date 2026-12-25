@@ -1,0 +1,111 @@
+/// Thin C-ABI bindings to `bogdanfinn/tls-client` v1.18.1 (`libtls-client`).
+///
+/// Calls execute synchronous blocking cgo code and do not yield Blood `PoolTasks` worker slots.
+/// Keep `Request.timeout_ms` bounded and avoid flooding a small `PoolTasks` pool with concurrent
+/// requests.
+namespace tls_client.native
+
+/// Raw foreign symbols declared by `native/package.blood` (`ffi.symbols`).
+/// Wire `provide { tls_client.native.Sys, tls_client.native.Live }` at an authorized root.
+pub shareable extern service Sys {
+    priv fn request(payload: std.ffi.CStr) -> Option<std.ffi.CStr> = "request";
+    priv fn free_memory(id: std.ffi.CStr) = "freeMemory";
+    priv fn destroy_session(payload: std.ffi.CStr) -> Option<std.ffi.CStr> = "destroySession";
+    priv fn destroy_all() -> Option<std.ffi.CStr> = "destroyAll";
+    priv fn get_cookies_from_session(payload: std.ffi.CStr) -> Option<std.ffi.CStr> = "getCookiesFromSession";
+    priv fn add_cookies_to_session(payload: std.ffi.CStr) -> Option<std.ffi.CStr> = "addCookiesToSession";
+}
+
+priv fn cstr_from_blood(s: str) -> std.ffi.CStr needs { std.mem.Arena } fails { tls_client.Error } {
+    try { std.ffi.CStr.from_str(s)? } catch {
+        std.Malformed { at } => fail tls_client.Error.malformed("interior NUL byte in C string at offset $at")
+    }
+}
+
+/// Copies a returned Go `C.CString` into owned Blood `str` and frees it by JSON `"id"`
+/// immediately so subsequent JSON decode failures never leak Go heap entries.
+priv fn take_and_free_response(opt_resp: Option<std.ffi.CStr>) -> str needs { Sys, std.mem.Arena } fails { tls_client.Error } {
+    let .Some(c_resp) = opt_resp else {
+        fail tls_client.Error.ffi("libtls-client returned a null pointer")
+    }
+    let raw = try { c_resp.to_str()? } catch {
+        std.Malformed { at } => fail tls_client.Error.malformed("libtls-client returned invalid UTF-8 at byte $at")
+    }
+    if tls_client.extract_json_id(raw) is .Some(id) {
+        if (try std.ffi.CStr.from_str(id)) is .Ok(c_id) {
+            Sys.free_memory(c_id)
+        }
+    }
+    raw
+}
+
+priv fn native_request(payload: str) -> str needs { Sys } fails { tls_client.Error } {
+    provide { std.mem.Arena } {
+        let c_req = cstr_from_blood(payload)?
+        take_and_free_response(Sys.request(c_req))?
+    }
+}
+
+priv fn native_destroy_session(payload: str) -> str needs { Sys } fails { tls_client.Error } {
+    provide { std.mem.Arena } {
+        let c_req = cstr_from_blood(payload)?
+        take_and_free_response(Sys.destroy_session(c_req))?
+    }
+}
+
+priv fn native_destroy_all() -> str needs { Sys } fails { tls_client.Error } {
+    provide { std.mem.Arena } {
+        take_and_free_response(Sys.destroy_all())?
+    }
+}
+
+priv fn native_get_cookies(payload: str) -> str needs { Sys } fails { tls_client.Error } {
+    provide { std.mem.Arena } {
+        let c_req = cstr_from_blood(payload)?
+        take_and_free_response(Sys.get_cookies_from_session(c_req))?
+    }
+}
+
+priv fn native_add_cookies(payload: str) -> str needs { Sys } fails { tls_client.Error } {
+    provide { std.mem.Arena } {
+        let c_req = cstr_from_blood(payload)?
+        take_and_free_response(Sys.add_cookies_to_session(c_req))?
+    }
+}
+
+/// Live `tls_client.Transport` backed by `libtls-client` via `Sys`.
+pub layer Live: tls_client.Transport needs { Sys } {
+    fn send(req: tls_client.Request) -> tls_client.Response fails { tls_client.Error } {
+        let expect_bytes = req.response_as_bytes
+        let proxy_url: Option<str> = match req.proxy_url {
+            .Some(s) => .Some(s.clone())
+            .None => .None
+        }
+        let payload = tls_client.encode_request_json(req)?
+        let raw = native_request(payload)?
+        tls_client.decode_response_json(raw, expect_bytes, proxy_url)?
+    }
+
+    fn destroy_session(session_id: str) -> bool fails { tls_client.Error } {
+        let payload = tls_client.encode_destroy_session_json(session_id)
+        let raw = native_destroy_session(payload)?
+        tls_client.decode_destroy_output(raw)?
+    }
+
+    fn destroy_all() -> bool fails { tls_client.Error } {
+        let raw = native_destroy_all()?
+        tls_client.decode_destroy_output(raw)?
+    }
+
+    fn get_cookies(session_id: str, url: str) -> Vec<tls_client.Cookie> fails { tls_client.Error } {
+        let payload = tls_client.encode_get_cookies_json(session_id, url)
+        let raw = native_get_cookies(payload)?
+        tls_client.decode_cookies_output(raw)?
+    }
+
+    fn add_cookies(session_id: str, url: str, cookies: Vec<tls_client.Cookie>) -> Vec<tls_client.Cookie> fails { tls_client.Error } {
+        let payload = tls_client.encode_add_cookies_json(session_id, url, cookies)
+        let raw = native_add_cookies(payload)?
+        tls_client.decode_cookies_output(raw)?
+    }
+}

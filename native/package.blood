@@ -1,0 +1,48 @@
+/// Thin C-ABI bindings to bogdanfinn/tls-client v1.18.1 providing tls_client.native.Live for tls_client.Transport.
+///
+/// Trust boundary: `ffi` links native `libtls-client` (Go cgo shared library), which executes
+/// with host process privileges outside Blood's `.Net` capability checks. Consumers must opt in
+/// with `Dep { name: "tls_client.native", allow_ffi: true, caps: [.Random] }` and wire
+/// `provide { tls_client.native.Sys, tls_client.native.Live }` at a root.
+Package {
+    name: "tls_client.native"
+    version: "0.1.0"
+    src: "."
+    caps: [.Random]
+    test_caps: [.Random, .Env, .Stdio]
+    deps: [Dep { name: "tls_client", caps: [.Random] }]
+    ffi: Ffi {
+        symbols: [
+            "request",
+            "freeMemory",
+            "destroySession",
+            "destroyAll",
+            "getCookiesFromSession",
+            "addCookiesToSession",
+        ]
+        macos: Link {
+            lib_dirs: ["."]
+            libs: ["tls-client"]
+            ld_flags: [
+                "-L/opt/homebrew/lib",
+                "-L/usr/local/lib",
+                "-Wl,-rpath,/opt/homebrew/lib",
+                "-Wl,-rpath,/usr/local/lib",
+                "-Wl,-rpath,@loader_path/lib",
+                "-Wl,-rpath,@loader_path",
+            ]
+        }
+        linux: Link {
+            lib_dirs: ["."]
+            libs: ["tls-client"]
+            ld_flags: [
+                "-L/usr/local/lib",
+                "-Wl,-rpath,/usr/local/lib",
+            ]
+        }
+    }
+    batches: [
+        Batch { name: "tls_client.native", include: ["native/*.blood"], exclude: ["native/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["native/*_tests.blood"] }
+    ]
+}

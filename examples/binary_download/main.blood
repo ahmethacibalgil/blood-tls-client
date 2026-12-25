@@ -1,0 +1,44 @@
+/// Downloads a binary PNG and posts raw non-UTF-8 bytes using base64 wire encoding.
+namespace binary_download
+
+priv fn run() -> () needs { tls_client.Transport, std.sys.Stdio } fails { tls_client.Error, std.sys.IoError } {
+    let png_req = tls_client.Request.new(.Get, "https://httpbin.org/image/png")
+        .with_profile(.Chrome133)
+        .with_response_as_bytes(true)
+    let png = tls_client.send(png_req)?
+    let bytes = png.as_bytes()
+    let valid_png = bytes.len >= 4u64
+        && bytes[0] == 0x89u8
+        && bytes[1] == 0x50u8
+        && bytes[2] == 0x4Eu8
+        && bytes[3] == 0x47u8
+    std.sys.Stdio.write_out("download: ${png.status} ${png.protocol} bytes=${bytes.len} png_magic=$valid_png\n")?
+
+    let payload: Vec<u8> = [0x00u8, 0xFFu8, 0x80u8, 0x42u8]
+    let post_req = tls_client.Request.new(.Post, "https://httpbin.org/post")
+        .with_profile(.Chrome133)
+        .with_header("content-type", "application/octet-stream")
+        .with_bytes_body(move payload)
+    let posted = tls_client.send(post_req)?
+    let body = posted.text()?
+    let round_tripped = body.contains("data:application/octet-stream;base64,AP+AQg==")
+    std.sys.Stdio.write_out("upload: ${posted.status} ${posted.protocol} round_tripped=$round_tripped\n")?
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { tls_client.native.Sys, tls_client.native.Live } {
+        try {
+            run()?
+            0u8
+        } catch {
+            tls_client.Error { kind, message } => {
+                std.sys.Stdio.eprintln("tls_client error ($kind): $message")
+                1u8
+            }
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("io error: $kind")
+                1u8
+            }
+        }
+    }
+}

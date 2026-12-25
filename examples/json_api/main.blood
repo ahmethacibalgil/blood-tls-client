@@ -1,0 +1,58 @@
+/// Typed JSON API request/response example with an inline pure mock unit test.
+namespace json_api
+
+@derive(std.Eq, std.Show, std.Json)
+priv struct CreatePayload {
+    service: str
+    profile: str
+    attempt: u64
+}
+
+@derive(std.Eq, std.Show, std.Json)
+priv struct HttpBinPost {
+    json: CreatePayload
+    url: str
+}
+
+priv fn submit_event(payload: CreatePayload) -> HttpBinPost needs { tls_client.Transport } fails { tls_client.Error } {
+    let req = tls_client.Request.new(.Post, "https://httpbin.org/post")
+        .with_profile(.Chrome133)
+        .with_header("accept", "application/json")
+        .with_header_order(["content-type", "accept"])
+        .with_json_body(payload)
+    let resp = tls_client.send(req)?
+    if !resp.is_success() {
+        fail tls_client.Error.transport("unexpected HTTP status ${resp.status}")
+    }
+    resp.json<HttpBinPost>()?
+}
+
+test "submit_event decodes JSON response without FFI or network" {
+    let body = "{\"url\":\"https://httpbin.org/post\",\"json\":{\"service\":\"blood-tls-client\",\"profile\":\"chrome_133\",\"attempt\":1}}"
+    let stub = tls_client.Response { status: 200u16, protocol: "h2", body: .Text(body) }
+    provide { tls_client.Transport.Fixed(move stub) } {
+        let out = submit_event(CreatePayload { service: "blood-tls-client", profile: "chrome_133", attempt: 1u64 })?
+        assert out.json.service == "blood-tls-client"
+        assert out.json.profile == "chrome_133"
+        assert out.json.attempt == 1u64
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { tls_client.native.Sys, tls_client.native.Live } {
+        try {
+            let out = submit_event(CreatePayload { service: "blood-tls-client", profile: "chrome_133", attempt: 1u64 })?
+            std.sys.Stdio.write_out("ok: url=${out.url} service=${out.json.service} profile=${out.json.profile} attempt=${out.json.attempt}\n")?
+            0u8
+        } catch {
+            tls_client.Error { kind, message } => {
+                std.sys.Stdio.eprintln("tls_client error ($kind): $message")
+                1u8
+            }
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("io error: $kind")
+                1u8
+            }
+        }
+    }
+}
