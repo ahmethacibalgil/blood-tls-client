@@ -33,10 +33,10 @@ pub fn MultipartPart.file(name: str, filename: str, content_type: str, move data
     }
 }
 
-priv fn has_crlf(s: str) -> bool {
+priv fn has_crlf_or_nul(s: str) -> bool {
     for i in 0..s.len() {
         let b = s.byte(i)
-        if b == 13u8 || b == 10u8 {
+        if b == 0u8 || b == 13u8 || b == 10u8 {
             return true
         }
     }
@@ -52,27 +52,25 @@ priv fn validate_boundary(boundary: str) fails { Error } {
     }
     for i in 0..boundary.len() {
         let b = boundary.byte(i)
-        if b == 13u8 || b == 10u8 || b == 34u8 || b == 32u8 || b == 9u8 {
-            fail Error.invalid_config("multipart boundary must not contain whitespace, quotes, or CRLF")
+        if b < 33u8 || b > 126u8 || b == 34u8 {
+            fail Error.invalid_config("multipart boundary must contain only printable ASCII characters without whitespace or quotes")
         }
     }
 }
 
-priv fn escape_disposition_param(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
+priv fn push_escaped_param_bytes(mut out: Vec<u8>, s: str) {
     for i in 0..s.len() {
         let b = s.byte(i)
         if b == 34u8 || b == 92u8 {
-            out.push_byte(92u8)
+            out.push(92u8)
         }
-        out.push_byte(b)
+        out.push(b)
     }
-    try { std.text.from_utf8_slice(out.view_of())? } catch { std.Malformed { .. } => s.clone() }
 }
 
 priv fn validate_part_header_value(label: str, value: str) fails { Error } {
-    if has_crlf(value) {
-        fail Error.invalid_config("multipart $label must not contain CR or LF characters")
+    if has_crlf_or_nul(value) {
+        fail Error.invalid_config("multipart $label must not contain NUL, CR, or LF characters")
     }
 }
 
@@ -127,15 +125,17 @@ pub fn encode_multipart_body(parts: Vec<MultipartPart>, boundary: str) -> Vec<u8
             fail Error.invalid_config("multipart part '${part.name}' payload contains boundary marker")
         }
         push_str_bytes(mut out, "--$boundary\r\n")
-        let escaped_name = escape_disposition_param(part.name)
+        push_str_bytes(mut out, "Content-Disposition: form-data; name=\"")
+        push_escaped_param_bytes(mut out, part.name)
         match part.filename {
             .Some(fname) => {
                 validate_part_header_value("filename", fname)?
-                let escaped_fname = escape_disposition_param(fname)
-                push_str_bytes(mut out, "Content-Disposition: form-data; name=\"$escaped_name\"; filename=\"$escaped_fname\"\r\n")
+                push_str_bytes(mut out, "\"; filename=\"")
+                push_escaped_param_bytes(mut out, fname)
+                push_str_bytes(mut out, "\"\r\n")
             }
             .None => {
-                push_str_bytes(mut out, "Content-Disposition: form-data; name=\"$escaped_name\"\r\n")
+                push_str_bytes(mut out, "\"\r\n")
             }
         }
         if part.content_type is .Some(ct) {

@@ -510,6 +510,25 @@ test "v0.2 multipart encodes deterministically, escapes quotes, and rejects CRLF
     }
     assert utf8_body.contains("name=\"not_ğüşıöç\"")
     assert utf8_body.contains("filename=\"fatura_özet_\\\"2026\\\"\\\\日本語.pdf\"")
+
+    // NUL byte in part header and non-printable ASCII in boundary rejected.
+    let nul_name = try {
+        let _ = Request.new(.Post, "https://example.com")
+            .with_multipart_body_with_boundary([MultipartPart.text("bad\0name", "v")], "b1")?
+        false
+    } catch {
+        Error { kind, .. } => kind == .InvalidConfig
+    }
+    assert nul_name
+
+    let non_ascii_boundary = try {
+        let _ = Request.new(.Post, "https://example.com")
+            .with_multipart_body_with_boundary([MultipartPart.text("k", "v")], "bound_ö")?
+        false
+    } catch {
+        Error { kind, .. } => kind == .InvalidConfig
+    }
+    assert non_ascii_boundary
 }
 
 layer RedirectMock: Transport {
