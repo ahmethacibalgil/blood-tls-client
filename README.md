@@ -1,6 +1,6 @@
 # blood-tls-client
 
-Browser TLS, JA3/JA4, HTTP/2, and HTTP/3 fingerprint impersonation for [Blood](https://github.com/anomalyco/blood).
+An HTTP client library for [Blood](https://github.com/anomalyco/blood) with browser TLS, JA3/JA4, HTTP/2, and HTTP/3 fingerprints.
 
 [![CI](https://github.com/ahmethacibalgil/blood-tls-client/actions/workflows/ci.yml/badge.svg)](https://github.com/ahmethacibalgil/blood-tls-client/actions/workflows/ci.yml)
 ![Blood v0.0.25](https://img.shields.io/badge/Blood-v0.0.25-991b1b)
