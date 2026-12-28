@@ -1,6 +1,6 @@
 # AGENTS.md — Setup and Usage Guide for AI Coding Agents
 
-Use this file when installing, configuring, or writing Blood code against `ahmethacibalgil/blood-tls-client` (`v0.2.1`).
+Use this file when installing, configuring, or writing Blood code against `ahmethacibalgil/blood-tls-client` (`v0.2.2`).
 
 ## 1. Prerequisites
 - Blood compiler `v0.0.23` (`blood --version`).
@@ -17,7 +17,7 @@ Download and run `native/fetch_or_build.sh` from the repository:
 
 ```sh
 # macOS (downloads v1.18.1, verifies SHA-256, patches @rpath install_name + ad-hoc signs on a staging copy, installs to /opt/homebrew/lib or /usr/local/lib)
-curl -fsSLO https://raw.githubusercontent.com/ahmethacibalgil/blood-tls-client/v0.2.1/native/fetch_or_build.sh
+curl -fsSLO https://raw.githubusercontent.com/ahmethacibalgil/blood-tls-client/v0.2.2/native/fetch_or_build.sh
 chmod +x fetch_or_build.sh
 ./fetch_or_build.sh --install
 ```
@@ -37,7 +37,7 @@ To compile from Go source instead of using the prebuilt release (requires `go` a
 
 ### Option A: Pure library / unit tests only (no FFI, no native binary)
 ```sh
-blood pkg add github:ahmethacibalgil/blood-tls-client@v0.2.1 --name tls_client --path core --caps Random
+blood pkg add github:ahmethacibalgil/blood-tls-client@v0.2.2 --name tls_client --path core --caps Random
 ```
 Manifest snippet:
 ```blood
@@ -47,7 +47,7 @@ Package {
     deps: [
         Dep {
             name: "tls_client"
-            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.2.1", path: "core" }
+            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.2.2", path: "core" }
             caps: [.Random]
         }
     ]
@@ -56,8 +56,8 @@ Package {
 
 ### Option B: Live HTTP app (requires user approval for `allow_ffi: true`)
 ```sh
-blood pkg add github:ahmethacibalgil/blood-tls-client@v0.2.1 --name tls_client --path core --caps Random
-blood pkg add github:ahmethacibalgil/blood-tls-client@v0.2.1 --name tls_client.native --path native --allow-ffi --caps Random
+blood pkg add github:ahmethacibalgil/blood-tls-client@v0.2.2 --name tls_client --path core --caps Random
+blood pkg add github:ahmethacibalgil/blood-tls-client@v0.2.2 --name tls_client.native --path native --allow-ffi --caps Random
 ```
 Manifest snippet:
 ```blood
@@ -68,12 +68,12 @@ Package {
     deps: [
         Dep {
             name: "tls_client"
-            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.2.1", path: "core" }
+            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.2.2", path: "core" }
             caps: [.Random]
         }
         Dep {
             name: "tls_client.native"
-            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.2.1", path: "native" }
+            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.2.2", path: "native" }
             allow_ffi: true
             caps: [.Random]
         }

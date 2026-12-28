@@ -99,7 +99,7 @@ priv fn is_cross_origin(from_parts: UrlParts, to_parts: UrlParts) -> bool {
     a != b
 }
 
-priv fn has_other_scheme(location: str) -> Option<str> {
+priv fn location_scheme(location: str) -> Option<str> {
     let n = location.len()
     for i in 0..n {
         let b = location.byte(i)
@@ -147,12 +147,14 @@ priv fn resolve_redirect_url(base_url: str, raw_location: str) -> str fails { Er
     }
     let clean_loc = strip_fragment(raw_location).clone()
     let base = parse_url_parts(base_url)?
-    if clean_loc.contains("://") {
+    // Only a scheme before the first '/', '?' or '#' makes the reference absolute; a "://" inside
+    // the query (`/login?next=https://...`) does not.
+    if location_scheme(clean_loc) is .Some(scheme) {
+        if !is_http_scheme(scheme) {
+            fail Error.invalid_config("unsupported redirect scheme '$scheme' (only http and https are allowed)")
+        }
         let _ = parse_url_parts(clean_loc)?
         return clean_loc
-    }
-    if has_other_scheme(clean_loc) is .Some(other_scheme) {
-        fail Error.invalid_config("unsupported redirect scheme '$other_scheme' (only http and https are allowed)")
     }
     if clean_loc.starts_with("//") {
         let candidate = "${base.scheme}:$clean_loc"
@@ -212,10 +214,12 @@ priv fn run_redirect_loop(move initial: Request, max_redirects: u32) -> Redirect
             location: redact_proxy_url(next_url),
         })
         let next_headers = clone_headers_map(current.headers)
+        let next_cookies = clone_cookies_vec(current.cookies)
         if is_cross_origin(from_parts, to_parts) || is_https_downgrade(from_parts, to_parts) {
             remove_header_ci(mut next_headers, "authorization")
             remove_header_ci(mut next_headers, "proxy-authorization")
             remove_header_ci(mut next_headers, "cookie")
+            next_cookies = []
         }
         let (next_method, next_body): (Method, Option<Body>) = if resp.status == 303u16 {
             if current.method == .Get || current.method == .Head {
@@ -236,6 +240,7 @@ priv fn run_redirect_loop(move initial: Request, max_redirects: u32) -> Redirect
             url: next_url,
             method: next_method,
             headers: next_headers,
+            cookies: next_cookies,
             body: next_body,
             follow_redirects: .Some(false),
             ..current

@@ -637,3 +637,51 @@ test "v0.2 send_with_redirects tracks hops, strips secrets on downgrade/cross-or
         assert capped
     }
 }
+
+layer RedirectCookieMock: Transport {
+    fn send(req: Request) -> Response fails { Error } {
+        let target: str = match req.url {
+            "https://a.example/same" => "/seen"
+            "https://a.example/cross" => "https://b.example/seen"
+            "https://a.example/downgrade" => "http://a.example/seen"
+            "https://a.example/query" => "/login?next=https://b.example/x"
+            "https://a.example/bare-query" => "?next=https://b.example/x"
+            "https://a.example/dir/rel" => "login?next=https://b.example/x"
+            _ => ""
+        }
+        if target.is_empty() {
+            return Response { status: 200u16, target: req.url.clone(), body: .Text("cookies=${req.cookies.len()}") }
+        }
+        let h: Map<str, Vec<str>> = Map.new()
+        h.insert("location", [target])
+        Response { status: 302u16, headers: h, body: .Text("") }
+    }
+
+    fn destroy_session(_session_id: str) -> bool fails { Error } { true }
+    fn destroy_all() -> bool fails { Error } { true }
+    fn get_cookies(_session_id: str, _url: str) -> Vec<Cookie> fails { Error } { [] }
+    fn add_cookies(_session_id: str, _url: str, cookies: Vec<Cookie>) -> Vec<Cookie> fails { Error } { cookies.clone() }
+}
+
+test "send_with_redirects drops Request.cookies on cross-origin and downgrade hops only" {
+    provide { RedirectCookieMock } {
+        for (path, expected) in [("same", "cookies=1"), ("cross", "cookies=0"), ("downgrade", "cookies=0")] {
+            let req = Request.new(.Get, "https://a.example/$path").with_cookie(Cookie.new("sid", "secret"))
+            let res = send_with_redirects(move req, 5u32)?
+            assert res.response.text()? == expected
+        }
+    }
+}
+
+test "send_with_redirects resolves relative Location values that carry a URL in the query" {
+    provide { RedirectCookieMock } {
+        for (path, expected) in [
+            ("query", "https://a.example/login?next=https://b.example/x"),
+            ("bare-query", "https://a.example/bare-query?next=https://b.example/x"),
+            ("dir/rel", "https://a.example/dir/login?next=https://b.example/x"),
+        ] {
+            let res = send_with_redirects(Request.new(.Get, "https://a.example/$path"), 5u32)?
+            assert res.response.target == expected
+        }
+    }
+}

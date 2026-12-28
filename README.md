@@ -66,10 +66,10 @@ Via `blood pkg add`:
 
 ```sh
 # Pure core only (no FFI, no native binary required)
-blood pkg add github:ahmethacibalgil/blood-tls-client@v0.1.1 --name tls_client --path core --caps Random
+blood pkg add github:ahmethacibalgil/blood-tls-client@v0.2.2 --name tls_client --path core --caps Random
 
 # Optional live FFI backend
-blood pkg add github:ahmethacibalgil/blood-tls-client@v0.1.1 --name tls_client.native --path native --allow-ffi --caps Random
+blood pkg add github:ahmethacibalgil/blood-tls-client@v0.2.2 --name tls_client.native --path native --allow-ffi --caps Random
 ```
 
 > [!NOTE]
@@ -86,7 +86,7 @@ Package {
     deps: [
         Dep {
             name: "tls_client"
-            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.1.1", path: "core" }
+            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.2.2", path: "core" }
             caps: [.Random]
         }
     ]
@@ -103,12 +103,12 @@ Package {
     deps: [
         Dep {
             name: "tls_client"
-            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.1.1", path: "core" }
+            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.2.2", path: "core" }
             caps: [.Random]
         }
         Dep {
             name: "tls_client.native"
-            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.1.1", path: "native" }
+            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.2.2", path: "native" }
             allow_ffi: true
             caps: [.Random]
         }
