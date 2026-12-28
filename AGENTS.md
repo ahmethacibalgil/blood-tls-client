@@ -3,9 +3,9 @@
 Use this file when installing, configuring, or writing Blood code against `ahmethacibalgil/blood-tls-client` (`v0.2.2`).
 
 ## 1. Prerequisites
-- Blood compiler `v0.0.23` (`blood --version`).
-- Host OS for live FFI: macOS (`arm64`; Intel `x86_64` is cross-compile only in Blood `v0.0.23`) or Linux (`x86_64` / `arm64`).
-- Note: Blood is pre-alpha; keep `toolchain: "0.0.23"` in `workspace.blood` (or `package.blood` when not in a workspace).
+- Blood compiler `v0.0.25` (`blood --version`).
+- Host OS for live FFI: macOS (`arm64`; Intel `x86_64` is cross-compile only in Blood `v0.0.25`) or Linux (`x86_64` / `arm64`).
+- Note: Blood is pre-alpha; keep `toolchain: "0.0.25"` in `workspace.blood` (or `package.blood` when not in a workspace).
 
 ## 2. Package Layout
 This repository exports two packages:
