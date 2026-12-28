@@ -3,7 +3,7 @@
 An HTTP client library for [Blood](https://github.com/anomalyco/blood) with browser TLS, JA3/JA4, HTTP/2, and HTTP/3 fingerprints.
 
 [![CI](https://github.com/ahmethacibalgil/blood-tls-client/actions/workflows/ci.yml/badge.svg)](https://github.com/ahmethacibalgil/blood-tls-client/actions/workflows/ci.yml)
-![Blood v0.0.25](https://img.shields.io/badge/Blood-v0.0.25-991b1b)
+![Blood v0.0.26](https://img.shields.io/badge/Blood-v0.0.26-991b1b)
 ![tls-client v1.18.1](https://img.shields.io/badge/tls--client-v1.18.1-0f172a)
 ![License: MIT](https://img.shields.io/badge/license-MIT-15803d)
 
@@ -33,7 +33,7 @@ The repository is split into two packages following Blood's pure-core / thin-FFI
 - **`tls_client.native` (`native/`):** thin trusted C-ABI binding to [`bogdanfinn/tls-client`](https://github.com/bogdanfinn/tls-client) v1.18.1 (`libtls-client`), providing `tls_client.native.Sys` and `tls_client.native.Live` for `tls_client.Transport`.
 
 > [!WARNING]
-> **Pre-alpha & experimental.** Blood itself has no backward compatibility before 1.0 and known ownership-checker gaps. This library is tested with Blood `v0.0.25` on macOS arm64. Pin your toolchain (`toolchain: "0.0.25"` in `workspace.blood`). Note that Blood's own unaudited TLS stack (`pkg/tls`, `std.crypto`) is **not** used here — all TLS handshakes and certificate checks run inside `bogdanfinn/tls-client` (Go `utls` / `crypto/tls`).
+> **Pre-alpha & experimental.** Blood itself has no backward compatibility before 1.0 and known ownership-checker gaps. This library is tested with Blood `v0.0.26` on macOS arm64. Pin your toolchain (`toolchain: "0.0.26"` in `workspace.blood`). Note that Blood's own unaudited TLS stack (`pkg/tls`, `std.crypto`) is **not** used here — all TLS handshakes and certificate checks run inside `bogdanfinn/tls-client` (Go `utls` / `crypto/tls`).
 
 ---
 
@@ -45,7 +45,7 @@ The repository is split into two packages following Blood's pure-core / thin-FFI
 ./native/fetch_or_build.sh --install
 ```
 
-On **macOS** (`arm64` host; Intel `x86_64` is cross-compile only in Blood `v0.0.25`), the script downloads the pinned `v1.18.1` release, verifies its SHA-256 checksum (fail-closed), rewrites the Mach-O install name to `@rpath/libtls-client.dylib` via `install_name_tool` and ad-hoc signs on a staging copy, then atomically copies it into `/opt/homebrew/lib` (or `/usr/local/lib`) so deleting the download folder never leaves a dangling symlink.
+On **macOS** (`arm64` host; Intel `x86_64` is cross-compile only in Blood `v0.0.26`), the script downloads the pinned `v1.18.1` release, verifies its SHA-256 checksum (fail-closed), rewrites the Mach-O install name to `@rpath/libtls-client.dylib` via `install_name_tool` and ad-hoc signs on a staging copy, then atomically copies it into `/opt/homebrew/lib` (or `/usr/local/lib`) so deleting the download folder never leaves a dangling symlink.
 
 On **Linux** (`x86_64` / `arm64`), Blood rejects `$ORIGIN` in manifest `ld_flags`. Running `./native/fetch_or_build.sh --install` installs into `/usr/local/lib` when writable, or prints the exact `sudo` command and exits non-zero:
 
@@ -66,10 +66,10 @@ Via `blood pkg add`:
 
 ```sh
 # Pure core only (no FFI, no native binary required)
-blood pkg add github:ahmethacibalgil/blood-tls-client@v0.2.2 --name tls_client --path core --caps Random
+blood pkg add github:ahmethacibalgil/blood-tls-client@v0.2.3 --name tls_client --path core --caps Random
 
 # Optional live FFI backend
-blood pkg add github:ahmethacibalgil/blood-tls-client@v0.2.2 --name tls_client.native --path native --allow-ffi --caps Random
+blood pkg add github:ahmethacibalgil/blood-tls-client@v0.2.3 --name tls_client.native --path native --allow-ffi --caps Random
 ```
 
 > [!NOTE]
@@ -86,7 +86,7 @@ Package {
     deps: [
         Dep {
             name: "tls_client"
-            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.2.2", path: "core" }
+            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.2.3", path: "core" }
             caps: [.Random]
         }
     ]
@@ -103,12 +103,12 @@ Package {
     deps: [
         Dep {
             name: "tls_client"
-            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.2.2", path: "core" }
+            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.2.3", path: "core" }
             caps: [.Random]
         }
         Dep {
             name: "tls_client.native"
-            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.2.2", path: "native" }
+            source: .Git { url: "https://github.com/ahmethacibalgil/blood-tls-client.git", tag: "v0.2.3", path: "native" }
             allow_ffi: true
             caps: [.Random]
         }
