@@ -1,5 +1,7 @@
 # blood-tls-client
 
+[![BloodPkg](https://bloodpkg.org/badge/ahmethacibalgil/blood-tls-client.svg)](https://bloodpkg.org/pkg/ahmethacibalgil/blood-tls-client/)
+
 An HTTP client library for [Blood](https://github.com/anomalyco/blood) with browser TLS, JA3/JA4, HTTP/2, and HTTP/3 fingerprints.
 
 [![CI](https://github.com/ahmethacibalgil/blood-tls-client/actions/workflows/ci.yml/badge.svg)](https://github.com/ahmethacibalgil/blood-tls-client/actions/workflows/ci.yml)
